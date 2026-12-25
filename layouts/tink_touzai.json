@@ -1,0 +1,77 @@
+{
+ "name": "tink_touzai",
+ "description": "TINK-ARCADE 水曜スパ2X 東西戦（左右にメンバー表、下部に選手名欄）",
+ "match_title": "東西戦",
+ "event": {
+  "series": "水曜TINK",
+  "format": "東西戦",
+  "team1": "東",
+  "team2": "西"
+ },
+ "markers": [
+  {
+   "rect": [
+    0.0,
+    0.0,
+    0.1719,
+    0.1389
+   ],
+   "image": "tink_touzai/mark_east.png"
+  },
+  {
+   "rect": [
+    0.8281,
+    0.0,
+    1.0,
+    0.1389
+   ],
+   "image": "tink_touzai/mark_west.png"
+  }
+ ],
+ "marker_min": 0.6,
+ "game_rect": "auto",
+ "names": {
+  "p1": [
+   0.1875,
+   0.9361,
+   0.5,
+   0.9972
+  ],
+  "p2": [
+   0.5031,
+   0.9361,
+   0.8281,
+   0.9972
+  ]
+ },
+ "rosters": {
+  "p1": {
+   "x": [
+    0.0031,
+    0.1625
+   ],
+   "y0": 0.12777777777777777,
+   "pitch": 0.050416666666666665,
+   "rows": 15
+  },
+  "p2": {
+   "x": [
+    0.8391,
+    0.9969
+   ],
+   "y0": 0.12777777777777777,
+   "pitch": 0.050416666666666665,
+   "rows": 15
+  }
+ },
+ "highlight": {
+  "min_r": 170,
+  "min_g": 170,
+  "max_b": 130,
+  "min_frac": 0.3
+ },
+ "thresholds": {
+  "merge_gap": 120,
+  "min_segment": 300
+ }
+}

@@ -1,0 +1,184 @@
+"""YouTube配信から対戦を自動抽出してDBに登録する
+
+使い方:
+    python ingest.py https://www.youtube.com/watch?v=XXXXXXXXXXX
+    python ingest.py URL --dry-run      # DBに書かず結果だけ表示
+    python ingest.py URL --rescan       # 画面解析をやり直す
+
+流れ:
+    1. 動画情報の取得（タイトル・開催日）
+    2. 動画のダウンロード（videos/ に保存、既にあれば再利用）
+    3. 1秒1枚の画像化と画面解析（cache/ に保存、再実行時は再利用）
+    4. 本編（東西戦など）の範囲を自動判定
+    5. 範囲内の試合を抽出（選手・キャラ・版・勝敗・スコア）
+    6. DBに登録 → docs/data/db.json を書き出し
+"""
+import argparse
+import json
+import re
+import subprocess
+import sys
+from datetime import datetime
+
+from analyzer import extract, overlay, scan
+from db import ROOT, connect, add_event, add_video, add_match, recompute_scores
+
+VIDEO_DIR = ROOT / "videos"
+CACHE_DIR = ROOT / "cache"
+
+
+def youtube_id(url):
+    m = re.search(r"(?:v=|youtu\.be/|/live/|/shorts/)([\w-]{11})", url) or re.fullmatch(r"([\w-]{11})", url)
+    if not m:
+        sys.exit(f"YouTubeの動画IDが読み取れません: {url}")
+    return m.group(1)
+
+
+def fetch_meta(vid):
+    path = CACHE_DIR / vid / "meta.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        out = subprocess.run([sys.executable, "-m", "yt_dlp", "--no-warnings", "-j", f"https://www.youtube.com/watch?v={vid}"],
+                             capture_output=True, text=True, encoding="utf-8", check=True).stdout
+        path.write_text(out, encoding="utf-8")
+    d = json.loads(path.read_text(encoding="utf-8"))
+    # 開催日: タイトル中の日付 > 配信開始時刻 > 投稿日
+    m = re.search(r"(20\d\d)[/.\-年](\d{1,2})[/.\-月](\d{1,2})", d["title"])
+    if m:
+        held = f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"
+    elif d.get("release_timestamp"):
+        held = datetime.fromtimestamp(d["release_timestamp"]).strftime("%Y-%m-%d")
+    else:
+        held = datetime.strptime(d["upload_date"], "%Y%m%d").strftime("%Y-%m-%d")
+    return {"id": vid, "title": d["title"], "held_on": held, "duration": d["duration"]}
+
+
+def download(vid):
+    found = [p for p in VIDEO_DIR.glob(f"{vid}.*") if p.suffix in (".mp4", ".webm", ".mkv")]
+    if found:
+        return found[0]
+    VIDEO_DIR.mkdir(exist_ok=True)
+    # 解析には720p・音声なしで十分
+    subprocess.run([sys.executable, "-m", "yt_dlp", "--no-warnings", "-f", "136/bv*[height<=720][ext=mp4]/bv*[height<=720]",
+                    "-o", str(VIDEO_DIR / "%(id)s.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"], check=True)
+    return download(vid)
+
+
+def fmt(t):
+    return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("url")
+    ap.add_argument("--dry-run", action="store_true", help="DBに書き込まない")
+    ap.add_argument("--rescan", action="store_true", help="画面解析をやり直す")
+    a = ap.parse_args()
+
+    import cv2
+    from analyzer.util import imread, imwrite
+    vid = youtube_id(a.url)
+    meta = fetch_meta(vid)
+    print(f"[1/6] {meta['title']}（{meta['held_on']}、{fmt(meta['duration'])}）")
+    path = download(vid)
+    print(f"[2/6] 動画: {path.name}")
+
+    frames = scan.extract_frames(path, CACHE_DIR / vid / "f1")
+    sample = [imread(str(frames[i])) for i in range(0, len(frames), max(1, len(frames) // 80))]
+    lay, score = overlay.choose_layout(meta["title"], sample, overlay.load_layouts())
+    if lay is None:
+        out = CACHE_DIR / vid / "unknown_layout"
+        out.mkdir(exist_ok=True)
+        for i in range(0, len(frames), max(1, len(frames) // 12)):
+            imwrite(str(out / f"{i:05d}.jpg"), imread(str(frames[i])))
+        sys.exit(f"合うレイアウトがありません。代表画面を {out} に書き出しました。layouts/ に設定を追加してください")
+    # ゲーム画面の位置：レイアウトで "auto"（または未指定）なら配信ごとに自動で検出する
+    if lay.get("game_rect", "auto") == "auto":
+        from analyzer import game
+        rect_file = CACHE_DIR / vid / "game_rect.json"
+        if rect_file.exists() and not a.rescan:
+            lay["game_rect"] = json.loads(rect_file.read_text())
+        else:
+            # 本編の目印が映っている画面だけで探す（本編以外は画面の構成が違うことがある）
+            step = max(1, len(frames) // 1500)
+            cand = [im for im in (imread(str(f)) for f in frames[::step])
+                    if overlay.marker_score(im, lay) >= lay["marker_min"]]
+            rect = game.detect_rect(cand[::max(1, len(cand) // 300)])
+            if rect is None:
+                sys.exit("ゲーム画面が見つかりませんでした")
+            lay["game_rect"] = list(rect)
+            rect_file.write_text(json.dumps(lay["game_rect"]))
+        print(f"      ゲーム画面の位置: {', '.join(f'{v:.3f}' for v in lay['game_rect'])}（自動検出）")
+    F = scan.scan(frames, lay, CACHE_DIR / vid / "scan.npz", rescan=a.rescan)
+    print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
+
+    segs = extract.segments(F, lay)
+    if not segs:
+        sys.exit("本編の画面が見つかりませんでした")
+    for s, e in segs:
+        print(f"[4/6] 本編の範囲: {fmt(s)} 〜 {fmt(e)}")
+
+    # メンバー表の名前（高解像度の画面を数枚読んで多数決）
+    games = extract.find_games(F, segs)
+    # 枠が消えていく前の、本編序盤の画面で読む
+    live = [g for g in games if F["hl"][g[0] + 8, 0] >= 0 and F["hl"][g[0] + 8, 1] >= 0]
+    times = [g[0] + 8 for g in live[:3]] or [segs[0][0] + 60]
+    new_dir = CACHE_DIR / vid / "new_names"
+    roster, unknown = overlay.roster_names([scan.full_frame(path, t) for t in times], lay, new_dir)
+    for s in (1, 2):
+        print(f"      {s}P側のメンバー表: {'、'.join(dict.fromkeys(n for n in roster[s] if n))}")
+
+    if unknown:
+        print(f"      ※辞書にない名前が {len(unknown)} 行あります（画像: {new_dir}）。")
+        print(f"        python names.py {vid} で名前を登録してから再実行してください（今回は ?1P-行番号 として扱います）")
+    matches = extract.extract(F, segs, roster)
+    # キャラの見本に無い顔アイコンは書き出して、chars.py で登録できるようにする
+    char_dir = CACHE_DIR / vid / "new_chars"
+    unknown_chars = [(k, s_, m[f"por{s_}"]) for k, m in enumerate(matches, 1) for s_ in (1, 2) if m[f"c{s_}"] is None]
+    if unknown_chars:
+        char_dir.mkdir(parents=True, exist_ok=True)
+        for k, s_, por in unknown_chars:
+            imwrite(str(char_dir / f"{k:03d}_{s_}P.png"), por)
+        print(f"      ※キャラを判定できない顔アイコンが {len(unknown_chars)} 件あります（画像: {char_dir}）。")
+        print(f"        python chars.py {vid} でキャラを登録してから再実行してください")
+    print(f"[5/6] 試合: {len(matches)} 件")
+    cname = lambda c, v: ("S" if v == "S" else "") + (c or "?")
+    for k, m in enumerate(matches, 1):
+        w = {1: "1P勝ち", 2: "2P勝ち"}[m["winner"]]
+        sc = f"{m['s1']}-{m['s2']}" if m["s1"] is not None else "?"
+        note = f"  ※{' / '.join(m['unsure'])}" if m["unsure"] else ""
+        print(f"   {k:2d}. {fmt(m['start'])}  {m['p1']}({cname(m['c1'], m['v1'])}) vs "
+              f"{m['p2']}({cname(m['c2'], m['v2'])})  {w}  残り{sc}{note}")
+
+    if a.dry_run:
+        print("[6/6] --dry-run のため登録しません")
+        return
+    ev = lay.get("event", {})
+    con = connect()
+    eid = add_event(con, meta["title"], meta["held_on"], series=ev.get("series"), format=ev.get("format"),
+                    team1=ev.get("team1"), team2=ev.get("team2"))
+    lives = [sum(1 for n in roster[side] if n) for side in (1, 2)]
+    add_video(con, vid, eid, meta["title"], *lives)
+    con.execute("DELETE FROM matches WHERE video_id=? AND verified=0", (vid,))  # 再実行時は未確認分を入れ直す
+    # 人が確認・追加・除外した試合と同じ試合（開始が前後30秒以内）は、自動抽出の結果で増やさない
+    kept = [r[0] for r in con.execute("SELECT start_sec FROM matches WHERE video_id=?", (vid,))]
+    added = 0
+    for m in matches:
+        if any(abs(t - m["start"]) <= 30 for t in kept):
+            continue
+        add_match(con, vid, int(m["start"]), m["p1"], m["c1"], m["p2"], m["c2"], p1_ver=m["v1"], p2_ver=m["v2"],
+                  p1_team=ev.get("team1"), p2_team=ev.get("team2"), winner=m["winner"],
+                  team1_score=m["s1"], team2_score=m["s2"], end_sec=int(m["end"]),
+                  note=" / ".join(m["unsure"]) or None)
+        added += 1
+    recompute_scores(con, vid)
+    con.commit()
+    if kept:
+        print(f"      確認済み・手入力の {len(kept)} 試合はそのまま残しました")
+    print(f"[6/6] DBに登録しました（自動抽出 {added} 試合）")
+    import export
+    export.main()
+
+
+if __name__ == "__main__":
+    main()

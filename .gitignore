@@ -1,0 +1,11 @@
+# 動画と解析の途中結果（大きい・再生成できる）
+videos/
+cache/
+__pycache__/
+*.pyc
+# 作業用の画像など
+/*.png
+# 配信・ゲーム画面から切り出した画像は公開しない（手元だけに置き、別途バックアップする）
+assets/chars/
+analyzer/templates/
+layouts/*/

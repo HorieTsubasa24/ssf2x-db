@@ -1,0 +1,181 @@
+"""③ オーバーレイ（配信画面の装飾）の解析。レイアウト設定ファイル（layouts/*.json）に従って動く。"""
+import json
+import re
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .util import imread
+
+ROOT = Path(__file__).resolve().parent.parent
+LAYOUT_DIR = ROOT / "layouts"
+
+
+def load_layouts():
+    out = []
+    for p in sorted(LAYOUT_DIR.glob("*.json")):
+        lay = json.loads(p.read_text(encoding="utf-8"))
+        lay["_markers"] = [(m["rect"], imread(str(LAYOUT_DIR / m["image"]))) for m in lay["markers"]]
+        out.append(lay)
+    return out
+
+
+def px(frame, rect):
+    h, w = frame.shape[:2]
+    x0, y0, x1, y1 = rect
+    return frame[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+
+
+def marker_score(frame, lay):
+    """本編の目印（例: 東・西のマーク）との一致度。複数ある場合は最小値"""
+    s = []
+    for rect, tpl in lay["_markers"]:
+        s.append(float(cv2.matchTemplate(px(frame, rect), tpl, cv2.TM_CCOEFF_NORMED).max()))
+    return min(s)
+
+
+def choose_layout(title, frames, layouts):
+    """タイトルのパターンと、抽出した画面での目印の一致度からレイアウトを選ぶ"""
+    best, best_score = None, -1
+    for lay in layouts:
+        score = max(marker_score(f, lay) for f in frames)
+        if lay.get("match_title") and re.search(lay["match_title"], title):
+            score += 0.2
+        if score > best_score:
+            best, best_score = lay, score
+    return (best if best_score >= best["marker_min"] else None), best_score
+
+
+def highlight_rows(frame, lay):
+    """メンバー表で強調（黄色）されている行。{1: 行番号 or -1, 2: ...}"""
+    h, w = frame.shape[:2]
+    hl = lay["highlight"]
+    out = {}
+    for side, key in ((1, "p1"), (2, "p2")):
+        r = lay["rosters"][key]
+        x0, x1 = int(r["x"][0] * w), int(r["x"][1] * w)
+        fr = []
+        for i in range(r["rows"]):
+            ya = int((r["y0"] + r["pitch"] * i) * h)
+            b = frame[ya + 3:ya + int(r["pitch"] * h) - 3, x0:x1].reshape(-1, 3).astype(int)
+            fr.append(np.mean((b[:, 2] > hl["min_r"]) & (b[:, 1] > hl["min_g"]) & (b[:, 0] < hl["max_b"])))
+        i = int(np.argmax(fr))
+        out[side] = i if fr[i] > hl["min_frac"] else -1
+    return out
+
+
+def name_crop(frame, lay, side):
+    """選手名欄の縮小グレー画像（表示の切り替わり検出用）"""
+    c = px(frame, lay["names"]["p1" if side == 1 else "p2"])
+    return cv2.resize(cv2.cvtColor(c, cv2.COLOR_BGR2GRAY), (80, 12), interpolation=cv2.INTER_AREA)
+
+
+# ---- 選手名の辞書（名前の見た目の画像 → 名前）----
+# 配信のフォントは毎回同じなので、一度登録した名前は画像の照合で確実に判定できる。
+# 辞書は layouts/<レイアウト名>/names/<選手名>/<番号>.png
+NAME_H, NAME_W = 24, 120
+NAME_MIN = 0.80   # これ未満の一致度なら辞書にない名前とみなす
+
+
+def name_mask(c, threshold=150):
+    """名前の画像から白い文字だけを取り出し、文字の範囲で切り詰めて大きさをそろえる。
+    行の縁の線や細かな点は、文字より背が低い・小さい塊として取り除く"""
+    m = (c.min(axis=2) > threshold).astype(np.uint8)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m, 8)
+    h = m.shape[0]
+    def noise(k):
+        x, y, cw, ch, area = st[k]
+        edge = y == 0 or y + ch >= h                       # 行の上下の縁に接する線
+        return area < 3 or cw >= m.shape[1] * 0.6 or (edge and ch < h * 0.3)
+    keep = [k for k in range(1, n) if not noise(k)]
+    if not keep:
+        return None
+    m = np.isin(lab, keep).astype(np.uint8)
+    ys, xs = np.nonzero(m)
+    if len(xs) < 15:
+        return None
+    m = m[ys.min():ys.max() + 1, xs.min():xs.max() + 1] * 255
+    return cv2.resize(m, (NAME_W, NAME_H), interpolation=cv2.INTER_AREA)
+
+
+def name_dict(lay):
+    if "_names" not in lay:
+        lay["_names"] = []
+        for d in sorted((LAYOUT_DIR / lay["name"] / "names").glob("*")):
+            for f in d.glob("*.png"):
+                lay["_names"].append((d.name, imread(f, cv2.IMREAD_GRAYSCALE)))
+    return lay["_names"]
+
+
+def match_name(mask, lay):
+    """(名前, 一致度)。辞書が空なら (None, 0)"""
+    best, sc = None, 0.0
+    for name, t in name_dict(lay):
+        s = float(cv2.matchTemplate(mask, t, cv2.TM_CCOEFF_NORMED).max())
+        if s > sc:
+            best, sc = name, s
+    return best, sc
+
+
+def roster_cells(frame, lay, side):
+    """メンバー表の各行の画像"""
+    h, w = frame.shape[:2]
+    r = lay["rosters"]["p1" if side == 1 else "p2"]
+    y0, p = r["y0"] * h, r["pitch"] * h
+    x0, x1 = int(r["x"][0] * w), int(r["x"][1] * w)
+    return [frame[int(y0 + p * i) + 2:int(y0 + p * (i + 1)) - 2, x0:x1] for i in range(r["rows"])]
+
+
+def roster_names(frames_full, lay, new_dir=None):
+    """メンバー表の各行の名前を、名前画像の辞書との照合で決める（複数の画面で多数決）。
+    辞書にない名前の行は "?行番号" とし、その画像を new_dir に書き出す。"""
+    from collections import Counter
+    names, unknown = {}, []
+    for side in (1, 2):
+        col = []
+        for i in range(lay["rosters"]["p1" if side == 1 else "p2"]["rows"]):
+            votes, best_mask, best_sc = Counter(), None, -1
+            for f in frames_full:
+                m = name_mask(roster_cells(f, lay, side)[i])
+                if m is None:
+                    continue
+                n, sc = match_name(m, lay)
+                if sc >= NAME_MIN:
+                    votes[n] += 1
+                elif sc > best_sc or best_mask is None:
+                    best_mask, best_sc = m, sc
+            if votes:
+                col.append(votes.most_common(1)[0][0])
+            elif best_mask is not None:
+                col.append(f"?{side}-{i + 1}")
+                unknown.append((side, i, best_mask))
+            else:
+                col.append("")
+        names[side] = _fill_groups(col)
+    if new_dir and unknown:
+        from .util import imwrite
+        Path(new_dir).mkdir(parents=True, exist_ok=True)
+        for side, i, m in unknown:
+            imwrite(Path(new_dir) / f"{side}P_{i + 1:02d}.png", m)
+    return names, unknown
+
+
+def add_name(lay, name, mask):
+    """名前画像を辞書に登録する"""
+    from .util import imwrite
+    d = LAYOUT_DIR / lay["name"] / "names" / name
+    d.mkdir(parents=True, exist_ok=True)
+    imwrite(d / f"{len(list(d.glob('*.png'))) + 1:02d}.png", mask)
+    lay.pop("_names", None)
+
+
+def _fill_groups(col):
+    """読めなかった行は、上下の行と同じ名前で埋める（同じ選手の枠は連続して並ぶ）"""
+    out = list(col)
+    for i, v in enumerate(out):
+        if not v:
+            up = next((out[j] for j in range(i - 1, -1, -1) if out[j]), "")
+            dn = next((col[j] for j in range(i + 1, len(col)) if col[j]), "")
+            out[i] = up if up and (up == dn or not dn) else dn or up
+    return out

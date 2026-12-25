@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>スパ2X 対戦データベース</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1><a href="#">スパ2X 対戦データベース</a></h1>
+  <nav>
+    <a href="#view=matches" data-view="matches">試合検索</a>
+    <a href="#view=events" data-view="events">イベント</a>
+    <a href="#view=players" data-view="players player">プレイヤー</a>
+    <a href="#view=chars" data-view="chars">キャラクター</a>
+    <a href="#view=matchup" data-view="matchup">キャラ対戦表</a>
+  </nav>
+</header>
+
+<main>
+  <!-- 試合検索 -->
+  <section id="matches" class="view">
+    <form id="filters" autocomplete="off">
+      <label>イベント名<input name="event" list="event-list" placeholder="名前・シリーズ"></label>
+      <label>プレイヤー<input name="player" list="player-list" placeholder="名前"></label>
+      <label>キャラ<select name="char" class="char-select"><option value="">すべて</option></select></label>
+      <label>対戦相手<input name="opp" list="player-list" placeholder="名前"></label>
+      <label>相手キャラ<select name="oppchar" class="char-select"><option value="">すべて</option></select></label>
+      <label class="check" id="unsure-box" hidden><input type="checkbox" name="unsure" value="1"> 要確認のみ</label>
+      <input type="hidden" name="eid">
+      <button type="reset">クリア</button>
+    </form>
+    <div id="match-summary" class="summary"></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>開催日</th><th>イベント</th><th>時刻</th><th class="r">1P</th><th></th><th>2P</th><th>スコア</th></tr></thead>
+      <tbody id="match-rows"></tbody>
+    </table></div>
+  </section>
+
+  <!-- イベント -->
+  <section id="events" class="view">
+    <input id="event-search" class="search" type="search" placeholder="イベント名・シリーズで検索">
+    <div class="table-wrap"><table>
+      <thead><tr><th>開催日</th><th>イベント名</th><th>シリーズ</th><th>形式</th><th class="r">試合</th><th class="r">参加者</th><th>動画</th></tr></thead>
+      <tbody id="event-rows"></tbody>
+    </table></div>
+  </section>
+
+  <!-- プレイヤー一覧 -->
+  <section id="players" class="view">
+    <input id="player-search" class="search" type="search" placeholder="プレイヤー名で検索">
+    <div class="table-wrap"><table class="sortable">
+      <thead><tr><th data-k="name">プレイヤー</th><th data-k="n" class="r">試合</th><th data-k="w" class="r">勝</th><th data-k="l" class="r">敗</th><th data-k="rate" class="r">勝率</th><th data-k="ev" class="r">出場</th><th>使用キャラ</th></tr></thead>
+      <tbody id="player-rows"></tbody>
+    </table></div>
+  </section>
+
+  <!-- プレイヤー詳細 -->
+  <section id="player" class="view">
+    <p><a href="#view=players">← プレイヤー一覧</a></p>
+    <h2 id="pd-name"></h2>
+    <div id="pd-stats" class="stats"></div>
+    <div class="grid">
+      <div><h3>使用キャラ</h3><div class="table-wrap"><table>
+        <thead><tr><th>キャラ</th><th class="r">試合</th><th class="r">勝</th><th class="r">敗</th><th class="r">勝率</th></tr></thead>
+        <tbody id="pd-chars"></tbody></table></div></div>
+      <div><h3>対戦相手</h3><div class="table-wrap"><table>
+        <thead><tr><th>相手</th><th class="r">試合</th><th class="r">勝</th><th class="r">敗</th><th class="r">勝率</th></tr></thead>
+        <tbody id="pd-opps"></tbody></table></div></div>
+    </div>
+    <h3>出場イベント</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>開催日</th><th>イベント</th><th class="r">試合</th><th class="r">勝</th><th class="r">敗</th></tr></thead>
+      <tbody id="pd-events"></tbody></table></div>
+    <p><a id="pd-all" href="#">この選手の全試合を見る →</a></p>
+  </section>
+
+  <!-- キャラクター -->
+  <section id="chars" class="view">
+    <div class="table-wrap"><table class="sortable">
+      <thead><tr><th data-k="sort">キャラ</th><th data-k="n" class="r">使用数</th><th data-k="w" class="r">勝</th><th data-k="l" class="r">敗</th><th data-k="rate" class="r">勝率</th><th>主な使い手</th></tr></thead>
+      <tbody id="char-rows"></tbody>
+    </table></div>
+  </section>
+
+  <!-- キャラ対戦表（組み合わせ） -->
+  <section id="matchup" class="view">
+    <form id="mu-form" autocomplete="off">
+      <label>キャラ<select name="a" class="char-select"><option value="">（全体の対戦表）</option></select></label>
+      <label>相手キャラ<select name="b" class="char-select"><option value="">すべて</option></select></label>
+      <label class="check"><input type="checkbox" name="split" value="1"> X版とS版を分けて表示</label>
+    </form>
+    <div id="mu-summary" class="summary"></div>
+    <div id="mu-body"></div>
+  </section>
+</main>
+
+<datalist id="player-list"></datalist>
+<datalist id="event-list"></datalist>
+<footer>データは配信アーカイブから自動抽出しています。誤りがあればお知らせください。</footer>
+<script src="app.js"></script>
+</body>
+</html>
