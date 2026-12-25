@@ -145,6 +145,12 @@ def main():
         videos.add(vid)
     else:
         sys.exit(__doc__)
+    # 確認・修正した試合の選手名は人が確かめたので、AIが読んだ印を消す
+    if cmd in ("ok", "set", "add"):
+        from analyzer import overlay
+        ids = [int(a) for a in args if a.isdigit()] if cmd != "add" else []
+        q = "SELECT a.name, b.name FROM matches m JOIN players a ON a.id=m.p1_player JOIN players b ON b.id=m.p2_player WHERE m.id=?"
+        overlay.confirm_names({n for mid in ids for n in (con.execute(q, (mid,)).fetchone() or ())})
     for vid in videos:
         recompute_scores(con, vid)
     con.commit()

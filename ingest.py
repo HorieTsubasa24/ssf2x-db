@@ -125,13 +125,30 @@ def main():
     times = [g[0] + 8 for g in live[:3]] or [segs[0][0] + 60]
     new_dir = CACHE_DIR / vid / "new_names"
     roster, unknown = overlay.roster_names([scan.full_frame(path, t) for t in times], lay, new_dir)
+
+    ai_names = set()
+    if unknown:
+        from analyzer import llm
+        if llm.available():
+            print(f"      辞書にない名前が {len(unknown)} 行あります。AI（{llm.MODEL}）で読み取ります…")
+            ai_names = overlay.read_unknown_names(unknown, roster, lay)
+            for side, i, *_ in unknown:
+                if not roster[side][i].startswith("?"):
+                    (new_dir / f"{side}P_{i + 1:02d}.png").unlink(missing_ok=True)
+            unknown = [u for u in unknown if roster[u[0]][u[1]].startswith("?")]
+            if ai_names:
+                print(f"      AIが読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み。試合は要確認にします）")
     for s in (1, 2):
         print(f"      {s}P側のメンバー表: {'、'.join(dict.fromkeys(n for n in roster[s] if n))}")
-
     if unknown:
         print(f"      ※辞書にない名前が {len(unknown)} 行あります（画像: {new_dir}）。")
         print(f"        python names.py {vid} で名前を登録してから再実行してください（今回は ?1P-行番号 として扱います）")
     matches = extract.extract(F, segs, roster)
+    ai_names |= overlay.ai_names()   # 以前AIが読んで、まだ人が確かめていない名前も
+    for m in matches:
+        for side in (1, 2):
+            if m[f"p{side}"] in ai_names:
+                m["unsure"].append(f"{side}Pの選手名はAIが読んだもの")
     # キャラの見本に無い顔アイコンは書き出して、chars.py で登録できるようにする
     char_dir = CACHE_DIR / vid / "new_chars"
     unknown_chars = [(k, s_, m[f"por{s_}"]) for k, m in enumerate(matches, 1) for s_ in (1, 2) if m[f"c{s_}"] is None]

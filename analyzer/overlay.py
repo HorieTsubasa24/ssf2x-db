@@ -129,45 +129,89 @@ def roster_cells(frame, lay, side):
 
 def roster_names(frames_full, lay, new_dir=None):
     """メンバー表の各行の名前を、名前画像の辞書との照合で決める（複数の画面で多数決）。
-    辞書にない名前の行は "?行番号" とし、その画像を new_dir に書き出す。"""
+    辞書にない名前の行は "?行番号" とし、その画像を new_dir に書き出す。
+    unknown = [(側, 行, 名前の白黒画像, 元のカラー画像), ...]"""
     from collections import Counter
     names, unknown = {}, []
     for side in (1, 2):
         col = []
         for i in range(lay["rosters"]["p1" if side == 1 else "p2"]["rows"]):
-            votes, best_mask, best_sc = Counter(), None, -1
+            votes, best_mask, best_sc, best_cell = Counter(), None, -1, None
             for f in frames_full:
-                m = name_mask(roster_cells(f, lay, side)[i])
+                cell = roster_cells(f, lay, side)[i]
+                m = name_mask(cell)
                 if m is None:
                     continue
                 n, sc = match_name(m, lay)
                 if sc >= NAME_MIN:
                     votes[n] += 1
                 elif sc > best_sc or best_mask is None:
-                    best_mask, best_sc = m, sc
+                    best_mask, best_sc, best_cell = m, sc, cell
             if votes:
                 col.append(votes.most_common(1)[0][0])
             elif best_mask is not None:
                 col.append(f"?{side}-{i + 1}")
-                unknown.append((side, i, best_mask))
+                unknown.append((side, i, best_mask, best_cell))
             else:
                 col.append("")
         names[side] = _fill_groups(col)
     if new_dir and unknown:
         from .util import imwrite
         Path(new_dir).mkdir(parents=True, exist_ok=True)
-        for side, i, m in unknown:
+        for side, i, m, _ in unknown:
             imwrite(Path(new_dir) / f"{side}P_{i + 1:02d}.png", m)
     return names, unknown
 
 
-def add_name(lay, name, mask):
-    """名前画像を辞書に登録する"""
+def read_unknown_names(unknown, roster, lay):
+    """辞書にない名前をLLMで読み、辞書に登録して roster を書き換える。読んだ名前の集合を返す。
+    同じ選手の枠は続けて並ぶので、隣り合う行で見た目が同じものはまとめて多数決する"""
+    from collections import Counter
+    from . import llm
+    groups = []
+    for u in unknown:
+        side, i, m, _ = u
+        g = groups[-1] if groups else None
+        if g and g[0][0] == side and g[-1][1] == i - 1 and \
+                float(cv2.matchTemplate(m, g[0][2], cv2.TM_CCOEFF_NORMED).max()) >= NAME_MIN:
+            g.append(u)
+        else:
+            groups.append([u])
+    read = set()
+    for g in groups:
+        votes = Counter(n for n in (llm.read_name(cell) for *_, cell in g) if n)
+        if not votes:
+            continue
+        name = votes.most_common(1)[0][0]
+        for side, i, m, _ in g:
+            add_name(lay, name, m, ai=True)
+            roster[side][i] = name
+        read.add(name)
+    return read
+
+
+def add_name(lay, name, mask, ai=False):
+    """名前画像を辞書に登録する。ai=True はAIが読んだ名前で、人が確かめるまで印（AIファイル）を残す"""
     from .util import imwrite
     d = LAYOUT_DIR / lay["name"] / "names" / name
+    new = not d.exists()
     d.mkdir(parents=True, exist_ok=True)
     imwrite(d / f"{len(list(d.glob('*.png'))) + 1:02d}.png", mask)
+    if ai and new:
+        (d / "AI").write_text("AIが読んだ名前。人が確かめたら fix.py ok などで消える", encoding="utf-8")
     lay.pop("_names", None)
+
+
+def ai_names():
+    """AIが読んで、まだ人が確かめていない選手名"""
+    return {p.parent.name for p in LAYOUT_DIR.glob("*/names/*/AI")}
+
+
+def confirm_names(names):
+    """人が確かめた選手名から、AIが読んだ印を消す"""
+    for n in names:
+        for p in LAYOUT_DIR.glob(f"*/names/{n}/AI"):
+            p.unlink()
 
 
 def _fill_groups(col):

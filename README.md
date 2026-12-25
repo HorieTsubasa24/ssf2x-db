@@ -44,9 +44,16 @@ python ingest.py https://www.youtube.com/watch?v=XXXXXXXXXXX             # DBに
 
 | 案内 | すること |
 |---|---|
-| 辞書にない名前がある | `python names.py 動画ID` で、表示される名前画像に選手名を入力して登録し、再実行 |
+| 辞書にない名前がある | 通常はAIが自動で読んで登録する（下記）。AIが使えないときや読めなかったときは `python names.py 動画ID` で入力して登録し、再実行 |
 | キャラを判定できない顔アイコンがある | `python chars.py 動画ID` で、表示される顔アイコンのキャラを選んで登録し、再実行 |
 | 合うレイアウトがない | 書き出された代表画面を見て `layouts/` に設定を追加する（下記） |
+
+### 新しい選手名をAIで読む
+
+辞書にない選手名は、手元のPCで動く画像対応LLM（Ollama + `qwen2.5vl:7b`、無料・オフライン）で読み、辞書に登録する。
+- 準備：Ollama をインストールし `ollama pull qwen2.5vl:7b`（約6GB）。Ollama が起動していなければ従来どおり手入力
+- AIが読んだ名前の試合は「要確認」になる。合っていれば `python fix.py ok 試合ID`（その選手名のAIの印も消える）、
+  違っていれば `python fix.py set 試合ID p1=正しい名前` と `python fix.py alias 間違った名前 正しい名前`
 
 ## 抽出の決まりごと（東西戦）
 
