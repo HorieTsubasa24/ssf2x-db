@@ -1,0 +1,168 @@
+"""試合の間が編集で詰められ、「CONTINUE?」が見出しに隠れる配信（バーサス東西戦など）の解析と試合の抽出
+
+    試合の開始 = VS画面（無ければ最初に対戦が映った秒）
+    試合の終了 = どちらかの勝ち星が2つになった秒。星が2つになった側の勝ち
+    選手名     = 上部の選手名欄（メンバー表は行数が毎回変わり、途中で切り替わるため使わない）
+    エキシビション = 見出しが「EAST vs WEST」でない試合
+
+レイアウト設定に "extractor": "stars" と書いた大会だけで使う。TINK東西戦の処理（extract.py）とは独立。
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import game, overlay
+from .util import imread
+
+STAR = {1: ((0, 20, 17, 41), (13, 20, 34, 41)), 2: ((367, 20, 384, 41), (350, 20, 371, 41))}  # 1つ目, 2つ目
+STAR_MIN = 0.60
+KO_MIN = 0.6
+VS_MIN = 0.12       # VS画面の紫の地がこの割合を超える（対戦中は0.1未満。古い回は色が薄く0.1〜0.3）
+NAME_DIFF = 3       # 選手名欄の画像の差がこれを超えれば別の表示（実測: 同じ名前は2.1以下、別の名前は3.9以上）
+GAUGE_FRAC = 0.08   # ゲージありの秒がこの割合を超えればX版（実測: S版は0、X版は0.2以上）
+KEYS = ("marker", "ko", "s11", "s12", "s21", "s22", "vs", "head", "gauge1", "gauge2")
+_star = None
+
+
+def star_scores(g):
+    """勝ち星の一致度 [1Pの1つ目, 1Pの2つ目, 2Pの1つ目, 2Pの2つ目]"""
+    global _star
+    if _star is None:
+        _star = imread(str(game.TPL / "star.png"))
+    return [float(cv2.matchTemplate(game.crop(g, b), _star, cv2.TM_CCOEFF_NORMED).max()) for s in (1, 2) for b in STAR[s]]
+
+
+def vs_score(g):
+    """VS画面の紫の地の割合（暗転の途中でも色合いで分かる）"""
+    h = cv2.cvtColor(g[30:270], cv2.COLOR_BGR2HSV)
+    return float(((h[..., 0] > 133) & (h[..., 0] < 152) & (h[..., 1] > 180) & (h[..., 2] > 35)).mean())
+
+
+def scan(frames, lay, cache, rescan=False):
+    cache = Path(cache)
+    if cache.exists() and not rescan:
+        z = np.load(cache, allow_pickle=True)
+        if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames):
+            return {k: z[k] for k in z.files}
+    head = imread(str(overlay.LAYOUT_DIR / lay["heading"]["image"]))
+
+    def one(f):
+        im = imread(str(f))
+        g = game.normalize(im, lay["game_rect"])
+        ft = game.features(g)
+        hd = float(cv2.matchTemplate(overlay.px(im, lay["heading"]["rect"]), head, cv2.TM_CCOEFF_NORMED).max())
+        v = [overlay.marker_score(im, lay), ft["ko"], *star_scores(g), vs_score(g), hd, ft["gauge1"], ft["gauge2"]]
+        return v, (ft["por1"], ft["por2"]), (overlay.name_crop(im, lay, 1), overlay.name_crop(im, lay, 2))
+    with ThreadPoolExecutor(4) as ex:
+        rows = list(ex.map(one, frames))
+    out = {k: np.array([r[0][i] for r in rows]) for i, k in enumerate(KEYS)}
+    out.update(layout=lay["name"], por=np.array([r[1] for r in rows]), nb=np.array([r[2] for r in rows]))
+    np.savez_compressed(cache, **out)
+    return out
+
+
+def find_games(F, lay):
+    """[(開始秒, 決着秒, 勝った側)]。決着が映っていない対戦は勝った側を None とする"""
+    n = len(F["ko"])
+    inside = F["marker"] >= lay["marker_min"]
+    ko = (F["ko"] > KO_MIN) & inside
+    vs = (F["vs"] > VS_MIN) & inside
+    # 星2つ。背景の見間違いを避けるため、1つ目の星も同時に見えていることを条件にする
+    two = {s: ko & (F[f"s{s}1"] > STAR_MIN) & (F[f"s{s}2"] > STAR_MIN) for s in (1, 2)}
+    games, start, seen, i = [], None, False, 0
+    while i < n:
+        if vs[i]:
+            if seen:
+                games.append((start, i, None))
+            if start is None or seen:
+                start = i
+            seen = False
+        elif ko[i]:
+            w = next((s for s in (1, 2) if two[s][i] and two[s][i:i + 3].sum() >= 2), None)
+            if w and seen:
+                games.append((start, i, w))
+                start, seen = None, False
+                while i < n and (two[w][i] or not ko[i]) and not vs[i]:   # 決着後の画面を読み飛ばす
+                    i += 1
+                continue
+            if not w:
+                start, seen = (i if start is None else start), True
+        i += 1
+    if seen:
+        games.append((start, n - 1, None))
+    return games
+
+
+def _changed(F, i, j, s):
+    return np.abs(F["nb"][i, s - 1].astype(float) - F["nb"][j, s - 1].astype(float)).mean() > NAME_DIFF
+
+
+def extract(F, lay):
+    """試合の一覧。選手名は、名前を読むべき秒 pick{側} だけを決めて返す（読むのは read_names）"""
+    games = find_games(F, lay)
+    out = []
+    for a, b, w in games:
+        kidx = [i for i in range(a, b + 1) if F["ko"][i] > KO_MIN]
+        m = {"start": a, "end": b, "winner": w, "unsure": [], "s1": None, "s2": None,
+             "exhibition": bool(np.median(F["head"][kidx]) < lay["heading"]["min"])}
+        if w is None:
+            m["unsure"].append("決着の場面が映っていない")
+        for s in (1, 2):
+            # 試合中に直された名前が正しいので、決着の時点からさかのぼり、3秒続いた最後の表示を採る
+            m[f"pick{s}"] = next((i for i in reversed(kidx) if i - 2 >= a and
+                                  not _changed(F, i, i - 1, s) and not _changed(F, i, i - 2, s)), kidx[-1])
+            por = np.median(F["por"][kidx[:40], s - 1], axis=0).astype(np.uint8)
+            cid, _ = game.identify_char(por)
+            m[f"c{s}"], m[f"por{s}"] = cid, por
+            if cid is None:
+                m["unsure"].append(f"{s}Pのキャラ不明")
+            frac = float(np.mean(F[f"gauge{s}"][kidx] >= game.GAUGE_MIN))
+            m[f"v{s}"] = "X" if (cid == "akuma" or frac > GAUGE_FRAC) else "S"
+        out.append(m)
+    # 東西戦では負けた側だけが交代する。合わないところは要確認にする（エキシビションは対象外）
+    for g, h in zip(out, out[1:]):
+        if g["exhibition"] or h["exhibition"] or g["winner"] is None:
+            continue
+        L, W = 3 - g["winner"], g["winner"]
+        if not _changed(F, g[f"pick{L}"], h[f"pick{L}"], L):
+            h["unsure"].append(f"{L}Pは前の試合で負けたのに選手名が変わっていない")
+        if _changed(F, g[f"pick{W}"], h[f"pick{W}"], W):
+            h["unsure"].append(f"{W}Pは前の試合で勝ったのに選手名が変わっている")
+    return out
+
+
+def read_names(matches, lay, full_frame, ai=True):
+    """各試合の選手名を選手名欄から読んで m["p1"], m["p2"] に入れる。
+    辞書にあれば照合で決め、無ければAIで読んで辞書に登録する。戻り値 = (AIが読んだ名前, 読めなかった画像)"""
+    from . import llm
+    use_ai, ai_names, unknown = None, set(), []
+    for k, m in enumerate(matches, 1):
+        for s in (1, 2):
+            cell = overlay.px(full_frame(m[f"pick{s}"]), lay["names"][f"p{s}"])
+            mask = overlay.name_mask(cell)
+            if mask is None:
+                m[f"p{s}"] = "Unknown"
+                m["unsure"].append(f"{s}Pの選手名を読めない")
+                continue
+            name, sc = overlay.match_name(mask, lay)
+            if sc < lay["name_min"]:
+                if use_ai is None:
+                    use_ai = ai and llm.available()
+                name = clean_name(llm.read_name(cell), lay) if use_ai else None
+                if name:
+                    overlay.add_name(lay, name, mask, ai=True)
+                    ai_names.add(name)
+                else:
+                    name = f"?{s}-{k}"
+                    unknown.append((k, s, mask))
+                    m["unsure"].append(f"{s}Pの選手名を読めない")
+            m[f"p{s}"] = name
+    return ai_names, unknown
+
+
+def clean_name(name, lay):
+    """「大将 」「副将 」など、名前の前に付く役職を除く"""
+    import re
+    return re.sub(lay.get("name_prefix", r"^$"), "", name).strip() or None if name else None

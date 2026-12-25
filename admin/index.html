@@ -146,7 +146,7 @@ function render() {
       <td><select name="v2">${verOptions(m.v2)}</select></td>
       <td><select name="c2">${charOptions(m.c2)}</select></td>
       <td><input class="name p2" name="p2" list="players" value="${esc(m.p2)}"></td>
-      <td>${m.hidden ? "" : `${m.s1 ?? ""}-${m.s2 ?? ""}`}</td>
+      <td>${m.hidden ? "" : m.x ? "エキシビション" : `${m.s1 ?? ""}-${m.s2 ?? ""}`}</td>
       <td>${state}</td>
       <td><button class="small save" disabled>保存</button>
         ${!m.verified && !m.hidden ? `<button class="small ok">確定</button>` : ""}

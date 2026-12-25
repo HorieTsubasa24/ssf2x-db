@@ -50,7 +50,7 @@ function matchRow({ m }) {
   return `<tr>
     <td class="ch">${esc(e.held_on || "")}</td>
     <td class="vt" title="${esc(e.name)}">${e.id ? evLink(e) : ""}</td>
-    <td><a class="ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(m.v)}&t=${m.t}s" target="_blank" rel="noopener">${hms(m.t)}</a>${m.n ? ` <span class="warn" title="要確認：${esc(m.n)}">要確認</span>` : ""}</td>
+    <td><a class="ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(m.v)}&t=${m.t}s" target="_blank" rel="noopener">${hms(m.t)}</a>${m.n ? ` <span class="warn" title="要確認：${esc(m.n)}">要確認</span>` : ""}${m.x ? ` <span class="ch">エキシビション</span>` : ""}</td>
     <td class="r side1 ${r1}">${plLink(m.p1)} <span class="ch">${chLink(ck(m.c1, m.v1))}</span></td>
     <td class="vs">${m.w === 1 ? "○ - ●" : m.w === 2 ? "● - ○" : "vs"}</td>
     <td class="side2 ${r2}"><span class="ch">${chLink(ck(m.c2, m.v2))}</span> ${plLink(m.p2)}</td>

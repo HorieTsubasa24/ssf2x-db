@@ -64,6 +64,28 @@ def download(vid):
     return download(vid)
 
 
+def extract_stars(vid, frames, lay, rescan):
+    """レイアウト設定が "extractor": "stars" の大会（バーサス東西戦など）の試合の抽出"""
+    from analyzer import llm, stars
+    from analyzer.util import imwrite
+    F = stars.scan(frames, lay, CACHE_DIR / vid / "scan.npz", rescan=rescan)
+    print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
+    matches = stars.extract(F, lay)
+    if not matches:
+        sys.exit("試合が見つかりませんでした")
+    print(f"[4/6] 試合の範囲: {fmt(matches[0]['start'])} 〜 {fmt(matches[-1]['end'])}")
+    ai_names, unknown = stars.read_names(matches, lay, lambda t: scan.full_frame(download(vid), t))
+    if ai_names:
+        print(f"      AI（{llm.MODEL}）が読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み。試合は要確認にします）")
+    if unknown:
+        new_dir = CACHE_DIR / vid / "new_names"
+        new_dir.mkdir(exist_ok=True)
+        for k, s, mask in unknown:
+            imwrite(str(new_dir / f"{s}P_{k:02d}.png"), mask)
+        print(f"      ※読めない名前が {len(unknown)} 件あります。python names.py {vid} {lay['name']} で登録してから再実行してください")
+    return matches
+
+
 def fmt(t):
     return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
 
@@ -109,6 +131,9 @@ def main():
             lay["game_rect"] = list(rect)
             rect_file.write_text(json.dumps(lay["game_rect"]))
         print(f"      ゲーム画面の位置: {', '.join(f'{v:.3f}' for v in lay['game_rect'])}（自動検出）")
+    if lay.get("extractor") == "stars":
+        register(a, vid, meta, lay, extract_stars(vid, frames, lay, a.rescan), overlay.ai_names(), [None, None])
+        return
     F = scan.scan(frames, lay, CACHE_DIR / vid / "scan.npz", rescan=a.rescan)
     print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
 
@@ -149,6 +174,13 @@ def main():
         print(f"        python names.py {vid} で名前を登録してから再実行してください（今回は ?1P-行番号 として扱います）")
     matches = extract.extract(F, segs, roster)
     ai_names |= overlay.ai_names()   # 以前AIが読んで、まだ人が確かめていない名前も
+    lives = [sum(1 for n in roster[side] if n) for side in (1, 2)]
+    register(a, vid, meta, lay, matches, ai_names, lives)
+
+
+def register(a, vid, meta, lay, matches, ai_names, lives):
+    """抽出した試合を表示し、DBに登録する（どの大会でも共通）"""
+    from analyzer.util import imwrite
     for m in matches:
         for side in (1, 2):
             if m[f"p{side}"] in ai_names:
@@ -165,20 +197,20 @@ def main():
     print(f"[5/6] 試合: {len(matches)} 件")
     cname = lambda c, v: ("S" if v == "S" else "") + (c or "?")
     for k, m in enumerate(matches, 1):
-        w = {1: "1P勝ち", 2: "2P勝ち"}[m["winner"]]
+        w = {1: "1P勝ち", 2: "2P勝ち", None: "勝敗不明"}[m["winner"]]
+        ex = "  [エキシビション]" if m.get("exhibition") else ""
         sc = f"{m['s1']}-{m['s2']}" if m["s1"] is not None else "?"
         note = f"  ※{' / '.join(m['unsure'])}" if m["unsure"] else ""
         print(f"   {k:2d}. {fmt(m['start'])}  {m['p1']}({cname(m['c1'], m['v1'])}) vs "
-              f"{m['p2']}({cname(m['c2'], m['v2'])})  {w}  残り{sc}{note}")
+              f"{m['p2']}({cname(m['c2'], m['v2'])})  {w}  残り{sc}{ex}{note}")
 
     if a.dry_run:
         print("[6/6] --dry-run のため登録しません")
         return
     ev = lay.get("event", {})
     con = connect()
-    eid = add_event(con, meta["title"], meta["held_on"], series=ev.get("series"), format=ev.get("format"),
+    eid = add_event(con, re.sub(ev.get("part", r"$^"), "", meta["title"]), meta["held_on"], series=ev.get("series"), format=ev.get("format"),
                     team1=ev.get("team1"), team2=ev.get("team2"))
-    lives = [sum(1 for n in roster[side] if n) for side in (1, 2)]
     add_video(con, vid, eid, meta["title"], *lives)
     con.execute("DELETE FROM matches WHERE video_id=? AND verified=0", (vid,))  # 再実行時は未確認分を入れ直す
     # 人が確認・追加・除外した試合と同じ試合（開始が前後30秒以内）は、自動抽出の結果で増やさない
@@ -190,6 +222,7 @@ def main():
         add_match(con, vid, int(m["start"]), m["p1"], m["c1"], m["p2"], m["c2"], p1_ver=m["v1"], p2_ver=m["v2"],
                   p1_team=ev.get("team1"), p2_team=ev.get("team2"), winner=m["winner"],
                   team1_score=m["s1"], team2_score=m["s2"], end_sec=int(m["end"]),
+                  exhibition=int(m.get("exhibition", False)),
                   note=" / ".join(m["unsure"]) or None)
         added += 1
     recompute_scores(con, vid)

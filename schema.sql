@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS matches (
   verified    INTEGER NOT NULL DEFAULT 0,  -- 人が確認済みなら1（自動抽出で上書きしない）
   hidden      INTEGER NOT NULL DEFAULT 0,  -- 1=試合として数えない（人が除外した。公開データに出さない）
   note        TEXT,                     -- 要確認の理由（自動抽出が付ける。確認済みにすると消える）
+  exhibition  INTEGER NOT NULL DEFAULT 0,  -- 1=東西戦の決着後などのエキシビション（残り数の計算に入れない）
   UNIQUE (video_id, start_sec)
 );
 CREATE INDEX IF NOT EXISTS idx_m_p1 ON matches(p1_player);
