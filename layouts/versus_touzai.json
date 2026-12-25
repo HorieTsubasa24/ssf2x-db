@@ -1,0 +1,61 @@
+{
+ "name": "versus_touzai",
+ "description": "西日暮里バーサス スパ2X 東西戦（上部に選手名欄と見出し、左右にロゴとメンバー表）",
+ "match_title": "East vs West",
+ "extractor": "stars",
+ "event": {
+  "series": "バーサス",
+  "format": "東西戦",
+  "team1": "東",
+  "team2": "西",
+  "part": "\\s*\\d+/\\d+$"
+ },
+ "markers": [
+  {
+   "rect": [
+    0.0063,
+    0.1389,
+    0.1187,
+    0.2722
+   ],
+   "image": "versus_touzai/mark_left.png"
+  },
+  {
+   "rect": [
+    0.8812,
+    0.1389,
+    0.9938,
+    0.2722
+   ],
+   "image": "versus_touzai/mark_right.png"
+  }
+ ],
+ "marker_min": 0.6,
+ "game_rect": "auto",
+ "heading": {
+  "rect": [
+   0.3156,
+   0.0028,
+   0.6844,
+   0.0444
+  ],
+  "image": "versus_touzai/head_main.png",
+  "min": 0.7
+ },
+ "names": {
+  "p1": [
+   0.0047,
+   0.0056,
+   0.2766,
+   0.0444
+  ],
+  "p2": [
+   0.7234,
+   0.0056,
+   0.9953,
+   0.0444
+  ]
+ },
+ "name_min": 0.75,
+ "name_prefix": "^(大将|副将|中堅|次鋒|先鋒)[ 　]*"
+}

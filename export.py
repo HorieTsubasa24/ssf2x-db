@@ -14,7 +14,7 @@ def main():
         "matches": con.execute(
             "SELECT id, video_id v, start_sec t, p1_player p1, p1_char c1, p1_ver v1, p1_team t1, "
             "p2_player p2, p2_char c2, p2_ver v2, p2_team t2, winner w, team1_score s1, team2_score s2, "
-            "CASE WHEN verified=0 THEN note END n "
+            "CASE WHEN verified=0 THEN note END n, NULLIF(exhibition, 0) x "
             "FROM matches WHERE hidden=0 ORDER BY video_id, start_sec").fetchall(),
     }
     out = ROOT / "docs" / "data" / "db.json"

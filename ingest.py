@@ -64,15 +64,41 @@ def download(vid):
     return download(vid)
 
 
-def full_frame(vid, t):
-    """元の解像度の画面を1枚取り出す。cache/ に残すので、動画を消した後のやり直しでも使える"""
+def full_frame(vid, t, near=False):
+    """元の解像度の画面を1枚取り出す。cache/ に残すので、動画を消した後のやり直しでも使える。
+    near=True なら、動画を消した後は近い時刻の画面で代えてよい（配信中ほぼ変わらないメンバー表用）"""
     from analyzer.util import imread, imwrite
     f = CACHE_DIR / vid / "full" / f"{int(t):05d}.png"
     if not f.exists():
+        saved = sorted(f.parent.glob("*.png"), key=lambda p: abs(int(p.stem) - t))
+        if near and saved and not list(VIDEO_DIR.glob(f"{vid}.*")):
+            return imread(str(saved[0]))
         im = scan.full_frame(download(vid), t)
         f.parent.mkdir(exist_ok=True)
         imwrite(str(f), im)
     return imread(str(f))
+
+
+def extract_stars(vid, frames, lay, rescan):
+    """レイアウト設定が "extractor": "stars" の大会（バーサス東西戦など）の試合の抽出"""
+    from analyzer import llm, stars
+    from analyzer.util import imwrite
+    F = stars.scan(frames, lay, CACHE_DIR / vid / "scan.npz", rescan=rescan)
+    print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
+    matches = stars.extract(F, lay)
+    if not matches:
+        sys.exit("試合が見つかりませんでした")
+    print(f"[4/6] 試合の範囲: {fmt(matches[0]['start'])} 〜 {fmt(matches[-1]['end'])}")
+    ai_names, unknown = stars.read_names(matches, lay, lambda t: full_frame(vid, t))
+    if ai_names:
+        print(f"      AI（{llm.MODEL}）が読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み。試合は要確認にします）")
+    if unknown:
+        new_dir = CACHE_DIR / vid / "new_names"
+        new_dir.mkdir(exist_ok=True)
+        for k, s, mask in unknown:
+            imwrite(str(new_dir / f"{s}P_{k:02d}.png"), mask)
+        print(f"      ※読めない名前が {len(unknown)} 件あります。python names.py {vid} {lay['name']} で登録してから再実行してください")
+    return matches
 
 
 def fmt(t):
@@ -86,7 +112,7 @@ def main():
     ap.add_argument("--rescan", action="store_true", help="画面解析をやり直す")
     a = ap.parse_args()
 
-    import cv2
+    import numpy as np
     from analyzer.util import imread, imwrite
     vid = youtube_id(a.url)
     meta = fetch_meta(vid)
@@ -122,6 +148,16 @@ def main():
             lay["game_rect"] = list(rect)
             rect_file.write_text(json.dumps(lay["game_rect"]))
         print(f"      ゲーム画面の位置: {', '.join(f'{v:.3f}' for v in lay['game_rect'])}（自動検出）")
+        # 検出は少しずれることがあるので、いつもの位置でも「KO」がよく合うなら、そちらを使う
+        if "game_rect_known" in lay:
+            on = [im for im in (imread(str(f)) for f in frames[::60]) if overlay.marker_score(im, lay) >= lay["marker_min"]]
+            fit = lambda rc: np.percentile([game.features(game.normalize(im, rc))["ko"] for im in on], 75) if on else 0
+            if fit(lay["game_rect_known"]) >= fit(lay["game_rect"]) - 0.03:
+                lay["game_rect"] = lay["game_rect_known"]
+            print(f"      使う位置: {'いつもの位置' if lay['game_rect'] is lay['game_rect_known'] else '検出した位置'}")
+    if lay.get("extractor") == "stars":
+        register(a, vid, meta, lay, extract_stars(vid, frames, lay, a.rescan), overlay.ai_names(), [None, None])
+        return
     on = [im for im in (imread(str(f)) for f in frames[::60]) if overlay.marker_score(im, lay) >= lay["marker_min"]]
     n1, n2 = overlay.fit_rosters(on, lay, vid)
     print(f"      メンバー表の枠数: 1P側 {n1}、2P側 {n2}")
@@ -140,7 +176,7 @@ def main():
     live = [g for g in games if F["hl"][g[0] + 8, 0] >= 0 and F["hl"][g[0] + 8, 1] >= 0]
     times = [g[0] + 8 for g in live[:3]] or [segs[0][0] + 60]
     new_dir = CACHE_DIR / vid / "new_names"
-    roster, unknown = overlay.roster_names([full_frame(vid, t) for t in times], lay, new_dir)
+    roster, unknown = overlay.roster_names([full_frame(vid, t, near=True) for t in times], lay, new_dir)
 
     ai_names = set()
     if unknown:
@@ -150,7 +186,7 @@ def main():
             ai_names = overlay.read_unknown_names(unknown, roster, lay)
             if any(roster[side][i].startswith("?") for side, i, *_ in unknown) and len(live) > 3:
                 print("      名前にならない枠（「???」など）を、後の試合の画面で読み直します…")
-                later = [full_frame(vid, live[k][0] + 8) for k in sorted({len(live) // 2, len(live) - 1})]
+                later = [full_frame(vid, live[k][0] + 8, near=True) for k in sorted({len(live) // 2, len(live) - 1})]
                 ai_names |= overlay.reread_later(unknown, roster, lay, later)
             for side, i, *_ in unknown:
                 if not roster[side][i].startswith("?"):
@@ -163,8 +199,23 @@ def main():
     if unknown:
         print(f"      ※辞書にない名前が {len(unknown)} 行あります（画像: {new_dir}）。")
         print(f"        python names.py {vid} で名前を登録してから再実行してください（今回は ?1P-行番号 として扱います）")
-    matches = extract.extract(F, segs, roster)
-    ai_names |= overlay.ai_names()   # 以前AIが読んで、まだ人が確かめていない名前も
+    bar, seen = None, {}
+    if "name_text" in lay:
+        def bar(t, s):
+            if (t, s) not in seen:
+                seen[t, s], by_ai = overlay.bar_name(imread(str(frames[t])), lay, s, ai=True)
+                if by_ai:
+                    ai_names.add(seen[t, s])
+            return seen[t, s]
+    matches = extract.extract(F, segs, roster, bar)
+    ai_names = overlay.ai_names()   # AIが読んで、まだ人が確かめていない名前（確認済みの名前は対象外）
+    lives = [sum(1 for n in roster[side] if n) for side in (1, 2)]
+    register(a, vid, meta, lay, matches, ai_names, lives)
+
+
+def register(a, vid, meta, lay, matches, ai_names, lives):
+    """抽出した試合を表示し、DBに登録する（どの大会でも共通）"""
+    from analyzer.util import imwrite
     for m in matches:
         for side in (1, 2):
             if m[f"p{side}"] in ai_names:
@@ -181,20 +232,20 @@ def main():
     print(f"[5/6] 試合: {len(matches)} 件")
     cname = lambda c, v: ("S" if v == "S" else "") + (c or "?")
     for k, m in enumerate(matches, 1):
-        w = {1: "1P勝ち", 2: "2P勝ち"}[m["winner"]]
+        w = {1: "1P勝ち", 2: "2P勝ち", None: "勝敗不明"}[m["winner"]]
+        ex = "  [エキシビション]" if m.get("exhibition") else ""
         sc = f"{m['s1']}-{m['s2']}" if m["s1"] is not None else "?"
         note = f"  ※{' / '.join(m['unsure'])}" if m["unsure"] else ""
         print(f"   {k:2d}. {fmt(m['start'])}  {m['p1']}({cname(m['c1'], m['v1'])}) vs "
-              f"{m['p2']}({cname(m['c2'], m['v2'])})  {w}  残り{sc}{note}")
+              f"{m['p2']}({cname(m['c2'], m['v2'])})  {w}  残り{sc}{ex}{note}")
 
     if a.dry_run:
         print("[6/6] --dry-run のため登録しません")
         return
     ev = lay.get("event", {})
     con = connect()
-    eid = add_event(con, meta["title"], meta["held_on"], series=ev.get("series"), format=ev.get("format"),
+    eid = add_event(con, re.sub(ev.get("part", r"$^"), "", meta["title"]), meta["held_on"], series=ev.get("series"), format=ev.get("format"),
                     team1=ev.get("team1"), team2=ev.get("team2"))
-    lives = [sum(1 for n in roster[side] if n) for side in (1, 2)]
     add_video(con, vid, eid, meta["title"], *lives)
     con.execute("DELETE FROM matches WHERE video_id=? AND verified=0", (vid,))  # 再実行時は未確認分を入れ直す
     # 人が確認・追加・除外した試合と同じ試合（開始が前後30秒以内）は、自動抽出の結果で増やさない
@@ -206,6 +257,7 @@ def main():
         add_match(con, vid, int(m["start"]), m["p1"], m["c1"], m["p2"], m["c2"], p1_ver=m["v1"], p2_ver=m["v2"],
                   p1_team=ev.get("team1"), p2_team=ev.get("team2"), winner=m["winner"],
                   team1_score=m["s1"], team2_score=m["s2"], end_sec=int(m["end"]),
+                  exhibition=int(m.get("exhibition", False)),
                   note=" / ".join(m["unsure"]) or None)
         added += 1
     recompute_scores(con, vid)

@@ -58,10 +58,11 @@ def highlight_rows(frame, lay):
         fr = []
         for i in range(r["rows"]):
             ya = int((r["y0"] + r["pitch"] * i) * h)
-            b = frame[ya + 3:ya + int(r.get("row_h", r["pitch"]) * h) - 3, x0:x1].reshape(-1, 3).astype(int)
+            b = frame[ya + 1:ya + int(r.get("row_h", r["pitch"]) * h) - 1, x0:x1].reshape(-1, 3).astype(int)
             fr.append(np.mean((b[:, 2] > hl["min_r"]) & (b[:, 1] > hl["min_g"]) & (b[:, 0] < hl["max_b"])))
+        # 長い名前は黄色の地を隠すので（実測 0.3〜0.5）、低めの基準と2番目の行との差で決める
         i = int(np.argmax(fr))
-        out[side] = i if fr[i] > hl["min_frac"] else -1
+        out[side] = i if fr[i] > hl["min_frac"] and fr[i] >= 2 * sorted(fr)[-2] else -1
     return out
 
 
@@ -256,6 +257,26 @@ def reread_later(unknown, roster, lay, frames):
         if rest:
             read |= read_unknown_names(rest, roster, lay)
     return read
+
+
+def bar_name(frame, lay, side, ai=False):
+    """選手名欄から読んだ選手名。辞書にあれば照合で決め、ai=True なら無いものをAIで読んで辞書に加える。
+    (名前 or None, AIが読んだか)"""
+    cell = px(frame, lay["name_text"][f"p{side}"])
+    m = name_mask(cell)
+    if m is None:
+        return None, False
+    n, sc = match_name(m, lay)
+    if sc >= NAME_MIN:
+        return n, False
+    if ai:
+        from . import llm
+        n = llm.read_name(cell) if llm.available() else None
+        if n and not re.search(lay.get("not_name", r"^$"), n):   # 選手が決まるまでチーム名が出ている
+            n = known_name(n, lay)
+            add_name(lay, n, m, ai=True)
+            return n, True
+    return None, False
 
 
 def add_name(lay, name, mask, ai=False):

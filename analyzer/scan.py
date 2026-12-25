@@ -34,11 +34,11 @@ def full_frame(video, t):
 def scan(frames, lay, cache, rescan=False, margin=60):
     """各秒の判定材料を返す。目印が出ている時間帯（前後 margin 秒を含む）だけ詳しく調べる"""
     cache = Path(cache)
-    rows_key = [lay["rosters"][k]["rows"] for k in ("p1", "p2")]
+    # 解析のしかた・枠数・ゲーム画面の位置が同じときだけ、前の結果を使い回す
+    rows_key = [2, *(lay["rosters"][k]["rows"] for k in ("p1", "p2")), *(round(float(v), 4) for v in lay["game_rect"])]
     if cache.exists() and not rescan:
         z = np.load(cache, allow_pickle=True)
-        # 枠数の記録がない古い結果は、15枠で解析したもの
-        if str(z["layout"]) == lay["name"] and (list(z["rows"]) if "rows" in z.files else [15, 15]) == rows_key:
+        if str(z["layout"]) == lay["name"] and "rows" in z.files and list(z["rows"]) == rows_key:
             return {k: z[k] for k in z.files}
     n = len(frames)
     marker = np.zeros(n)

@@ -52,8 +52,9 @@ def _mode(vals, ignore=-1):
     return c.most_common(1)[0][0] if c else ignore
 
 
-def extract(F, segs, roster):
-    """試合の一覧を返す。roster = {1: [行ごとの名前], 2: [...]}"""
+def extract(F, segs, roster, bar=None):
+    """試合の一覧を返す。roster = {1: [行ごとの名前], 2: [...]}
+    bar(秒, 側) は選手名欄から読んだ名前（読めなければ None）。メンバー表の強調行より確実なので優先する"""
     ko = F["ko"] > 0.6
     raw = find_games(F, segs)
     # 表示の状態 = (強調行, 選手名欄の画像)。どちらかが変われば「切り替わった」とみなす
@@ -118,7 +119,11 @@ def extract(F, segs, roster):
                 m["unsure"].append(f"{s}Pの選手名の切り替わりなし")
             else:
                 row = int(F["hl"][pick, s - 1])
-                m[f"p{s}"] = roster[s][row] if row >= 0 and roster[s][row] else UNKNOWN
+                listed = roster[s][row] if row >= 0 and roster[s][row] else UNKNOWN
+                shown = bar(pick, s) if bar else None
+                m[f"p{s}"] = shown or listed
+                if shown and listed != UNKNOWN and not listed.startswith("?") and shown != listed:
+                    m["unsure"].append(f"{s}Pの選手名がメンバー表（{listed}）と違う")
                 if m[f"p{s}"] == UNKNOWN:
                     m["unsure"].append(f"{s}Pの選手名を読めない")
                 prev[s] = state(pick, s)

@@ -13,7 +13,8 @@ def connect():
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
     # 古いDBに後から足した列
     cols = {r[1] for r in con.execute("PRAGMA table_info(matches)")}
-    for col, ddl in (("hidden", "INTEGER NOT NULL DEFAULT 0"), ("note", "TEXT")):
+    for col, ddl in (("hidden", "INTEGER NOT NULL DEFAULT 0"), ("note", "TEXT"),
+                     ("exhibition", "INTEGER NOT NULL DEFAULT 0")):
         if col not in cols:
             con.execute(f"ALTER TABLE matches ADD COLUMN {col} {ddl}")
     vcols = {r[1] for r in con.execute("PRAGMA table_info(videos)")}
@@ -53,28 +54,28 @@ def add_video(con, vid, event_id, title, lives1=None, lives2=None):
 
 def add_match(con, video_id, start_sec, p1, p1_char, p2, p2_char, *, p1_ver=None, p2_ver=None,
               p1_team=None, p2_team=None, winner=None, team1_score=None, team2_score=None, end_sec=None,
-              note=None, verified=0):
+              note=None, verified=0, exhibition=0):
     """p1_ver / p2_ver: 'X'（スーパーコンボゲージあり）か 'S'（なし＝Sキャラ）"""
     con.execute(
         "INSERT INTO matches(video_id,start_sec,end_sec,p1_player,p1_char,p1_ver,p1_team,p2_player,p2_char,p2_ver,"
-        "p2_team,winner,team1_score,team2_score,note,verified) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "p2_team,winner,team1_score,team2_score,note,verified,exhibition) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(video_id,start_sec) DO UPDATE SET end_sec=excluded.end_sec, p1_player=excluded.p1_player, "
         "p1_char=excluded.p1_char, p1_ver=excluded.p1_ver, p1_team=excluded.p1_team, p2_player=excluded.p2_player, "
         "p2_char=excluded.p2_char, p2_ver=excluded.p2_ver, p2_team=excluded.p2_team, winner=excluded.winner, "
-        "team1_score=excluded.team1_score, team2_score=excluded.team2_score, note=excluded.note WHERE verified=0",
+        "team1_score=excluded.team1_score, team2_score=excluded.team2_score, note=excluded.note, exhibition=excluded.exhibition WHERE verified=0",
         (video_id, start_sec, end_sec, player_id(con, p1), p1_char, p1_ver, p1_team, player_id(con, p2), p2_char,
-         p2_ver, p2_team, winner, team1_score, team2_score, note, verified),
+         p2_ver, p2_team, winner, team1_score, team2_score, note, verified, exhibition),
     )
 
 
 def recompute_scores(con, video_id):
     """チームスコア（残り数）を勝敗から計算し直す。画面の数字は手動更新で遅れるため使わない。
-    残り数 = 開始人数（videos.lives1/lives2）− それまでの負け数。除外した試合は数えない。"""
+    残り数 = 開始人数（videos.lives1/lives2）− それまでの負け数。除外した試合とエキシビションは数えない。"""
     lives = con.execute("SELECT lives1, lives2 FROM videos WHERE id=?", (video_id,)).fetchone()
     if not lives or lives[0] is None:
         return
     lost = [0, 0]
-    for mid, w in con.execute("SELECT id, winner FROM matches WHERE video_id=? AND hidden=0 ORDER BY start_sec",
+    for mid, w in con.execute("SELECT id, winner FROM matches WHERE video_id=? AND hidden=0 AND exhibition=0 ORDER BY start_sec",
                               (video_id,)).fetchall():
         if w in (1, 2):
             lost[2 - w] += 1

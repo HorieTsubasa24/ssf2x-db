@@ -69,7 +69,7 @@ def cmd_list(con, args):
     unsure = "--unsure" in args
     args = [a for a in args if a != "--unsure"]
     q = ("SELECT m.id, m.video_id, m.start_sec, a.name, m.p1_char, m.p1_ver, b.name, m.p2_char, m.p2_ver, m.winner, "
-         "m.team1_score, m.team2_score, m.verified, m.hidden, m.note FROM matches m "
+         "m.team1_score, m.team2_score, m.verified, m.hidden, m.note, m.exhibition FROM matches m "
          "JOIN players a ON a.id=m.p1_player JOIN players b ON b.id=m.p2_player WHERE 1=1")
     params = []
     if args:
@@ -77,10 +77,11 @@ def cmd_list(con, args):
         params.append(args[0])
     if unsure:
         q += " AND m.verified=0 AND m.note IS NOT NULL"
-    for (mid, vid, t, p1, c1, v1, p2, c2, v2, w, s1, s2, ver, hid, note) in con.execute(q + " ORDER BY m.video_id, m.start_sec", params):
+    for (mid, vid, t, p1, c1, v1, p2, c2, v2, w, s1, s2, ver, hid, note, ex) in con.execute(q + " ORDER BY m.video_id, m.start_sec", params):
         mark = "除外" if hid else ("確認済" if ver else ("要確認" if note else ""))
+        score = "エキシビション" if ex else f"残り{s1}-{s2}"
         cn = lambda c, v: ("S" if v == "S" else "") + (c or "?")
-        print(f"{mid:5d}  {vid} {fmt(t)}  {p1}({cn(c1, v1)}) vs {p2}({cn(c2, v2)})  {w}P勝ち  残り{s1}-{s2}  "
+        print(f"{mid:5d}  {vid} {fmt(t)}  {p1}({cn(c1, v1)}) vs {p2}({cn(c2, v2)})  {w}P勝ち  {score}  "
               f"{mark}{'：' + note if note and not ver else ''}")
 
 
