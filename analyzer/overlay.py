@@ -58,11 +58,48 @@ def highlight_rows(frame, lay):
         fr = []
         for i in range(r["rows"]):
             ya = int((r["y0"] + r["pitch"] * i) * h)
-            b = frame[ya + 3:ya + int(r["pitch"] * h) - 3, x0:x1].reshape(-1, 3).astype(int)
+            b = frame[ya + 3:ya + int(r.get("row_h", r["pitch"]) * h) - 3, x0:x1].reshape(-1, 3).astype(int)
             fr.append(np.mean((b[:, 2] > hl["min_r"]) & (b[:, 1] > hl["min_g"]) & (b[:, 0] < hl["max_b"])))
         i = int(np.argmax(fr))
         out[side] = i if fr[i] > hl["min_frac"] else -1
     return out
+
+
+def count_rows(frame, r):
+    """メンバー表の文字の縦の並びから枠数を求める。(枠数, 2番目の候補との差, 点数)"""
+    h, w = frame.shape[:2]
+    y0, y1 = r["y0"] * h, (r["y0"] + r["pitch"] * r["rows"]) * h
+    g = frame[int(round(y0)):int(round(y1)), int(r["x"][0] * w):int(r["x"][1] * w)].min(axis=2).astype(np.float32)
+    # 文字は横方向に細かく明暗が変わる。枠の線や背景の光は横に長くなだらか
+    p = np.minimum(np.abs(np.diff(g, axis=1)), 60).mean(axis=1)
+    p = cv2.GaussianBlur(p[:, None], (1, 3), 0)[:, 0]
+    N = 2400
+    q = np.interp(np.linspace(0, len(p) - 1, N), np.arange(len(p)), p)
+    q = q / (np.percentile(q, 95) + 1e-6)
+    out = []
+    for n in range(6, 25):
+        f = np.stack([np.interp(np.linspace(i * N / n, (i + 1) * N / n - 1, 40), np.arange(N), q) for i in range(n)])
+        # 枠の中央に文字があり、枠の境目に文字がないほど高い点
+        d = f[:, 15:25].mean(1) - np.concatenate([f[:, :5], f[:, -5:]], 1).mean(1)
+        out.append((float(np.mean(np.clip(d, -1, .6))) + .3 * float(np.percentile(d, 15)), n))
+    out.sort(reverse=True)
+    return out[0][1], out[0][0] - out[1][0], out[0][0]
+
+
+def fit_rosters(frames, lay, vid=None):
+    """メンバー表の枠数は回によって違う（表全体の高さは同じ）ので、画面から求めて lay を書き換える。
+    layouts/*.json の "videos" にその動画の設定があれば、それを使う。各側の枠数を返す"""
+    from collections import Counter
+    special = lay.get("videos", {}).get(vid, {})
+    for key, r in lay["rosters"].items():
+        if key in special:
+            r.update(special[key])
+            continue
+        votes = Counter(n for n, gap, sc in (count_rows(f, r) for f in frames) if sc > 0.15 and gap > 0.05)
+        if votes:
+            n = votes.most_common(1)[0][0]
+            r["pitch"], r["rows"] = r["pitch"] * r["rows"] / n, n
+    return [lay["rosters"][k]["rows"] for k in ("p1", "p2")]
 
 
 def name_crop(frame, lay, side):
@@ -124,7 +161,8 @@ def roster_cells(frame, lay, side):
     r = lay["rosters"]["p1" if side == 1 else "p2"]
     y0, p = r["y0"] * h, r["pitch"] * h
     x0, x1 = int(r["x"][0] * w), int(r["x"][1] * w)
-    return [frame[int(y0 + p * i) + 2:int(y0 + p * (i + 1)) - 2, x0:x1] for i in range(r["rows"])]
+    rh = r.get("row_h", r["pitch"]) * h
+    return [frame[int(y0 + p * i) + 2:int(y0 + p * i + rh) - 2, x0:x1] for i in range(r["rows"])]
 
 
 def roster_names(frames_full, lay, new_dir=None):
@@ -182,12 +220,19 @@ def read_unknown_names(unknown, roster, lay):
         votes = Counter(n for n in (llm.read_name(cell) for *_, cell in g) if n)
         if not votes:
             continue
-        name = votes.most_common(1)[0][0]
+        name = known_name(votes.most_common(1)[0][0], lay)
         for side, i, m, _ in g:
             add_name(lay, name, m, ai=True)
             roster[side][i] = name
         read.add(name)
     return read
+
+
+def known_name(name, lay):
+    """大文字・小文字、全角・半角、空白だけが違う名前が辞書にあれば、その表記にそろえる（tani → Tani）"""
+    import unicodedata
+    key = lambda s: "".join(unicodedata.normalize("NFKC", s).casefold().split())
+    return next((n for n, _ in name_dict(lay) if key(n) == key(name)), name)
 
 
 def reread_later(unknown, roster, lay, frames):

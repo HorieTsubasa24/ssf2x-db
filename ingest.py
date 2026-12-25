@@ -64,6 +64,17 @@ def download(vid):
     return download(vid)
 
 
+def full_frame(vid, t):
+    """元の解像度の画面を1枚取り出す。cache/ に残すので、動画を消した後のやり直しでも使える"""
+    from analyzer.util import imread, imwrite
+    f = CACHE_DIR / vid / "full" / f"{int(t):05d}.png"
+    if not f.exists():
+        im = scan.full_frame(download(vid), t)
+        f.parent.mkdir(exist_ok=True)
+        imwrite(str(f), im)
+    return imread(str(f))
+
+
 def extract_stars(vid, frames, lay, rescan):
     """レイアウト設定が "extractor": "stars" の大会（バーサス東西戦など）の試合の抽出"""
     from analyzer import llm, stars
@@ -74,7 +85,7 @@ def extract_stars(vid, frames, lay, rescan):
     if not matches:
         sys.exit("試合が見つかりませんでした")
     print(f"[4/6] 試合の範囲: {fmt(matches[0]['start'])} 〜 {fmt(matches[-1]['end'])}")
-    ai_names, unknown = stars.read_names(matches, lay, lambda t: scan.full_frame(download(vid), t))
+    ai_names, unknown = stars.read_names(matches, lay, lambda t: full_frame(vid, t))
     if ai_names:
         print(f"      AI（{llm.MODEL}）が読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み。試合は要確認にします）")
     if unknown:
@@ -102,8 +113,10 @@ def main():
     vid = youtube_id(a.url)
     meta = fetch_meta(vid)
     print(f"[1/6] {meta['title']}（{meta['held_on']}、{fmt(meta['duration'])}）")
-    path = download(vid)
-    print(f"[2/6] 動画: {path.name}")
+    # 静止画への変換が済んでいれば、動画が消してあってもダウンロードし直さない
+    done = (CACHE_DIR / vid / "f1" / ".done").exists()
+    path = None if done else download(vid)
+    print(f"[2/6] 動画: {path.name if path else '変換済みの静止画を使います'}")
 
     frames = scan.extract_frames(path, CACHE_DIR / vid / "f1")
     sample = [imread(str(frames[i])) for i in range(0, len(frames), max(1, len(frames) // 80))]
@@ -134,6 +147,9 @@ def main():
     if lay.get("extractor") == "stars":
         register(a, vid, meta, lay, extract_stars(vid, frames, lay, a.rescan), overlay.ai_names(), [None, None])
         return
+    on = [im for im in (imread(str(f)) for f in frames[::60]) if overlay.marker_score(im, lay) >= lay["marker_min"]]
+    n1, n2 = overlay.fit_rosters(on, lay, vid)
+    print(f"      メンバー表の枠数: 1P側 {n1}、2P側 {n2}")
     F = scan.scan(frames, lay, CACHE_DIR / vid / "scan.npz", rescan=a.rescan)
     print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
 
@@ -149,7 +165,7 @@ def main():
     live = [g for g in games if F["hl"][g[0] + 8, 0] >= 0 and F["hl"][g[0] + 8, 1] >= 0]
     times = [g[0] + 8 for g in live[:3]] or [segs[0][0] + 60]
     new_dir = CACHE_DIR / vid / "new_names"
-    roster, unknown = overlay.roster_names([scan.full_frame(path, t) for t in times], lay, new_dir)
+    roster, unknown = overlay.roster_names([full_frame(vid, t) for t in times], lay, new_dir)
 
     ai_names = set()
     if unknown:
@@ -159,7 +175,7 @@ def main():
             ai_names = overlay.read_unknown_names(unknown, roster, lay)
             if any(roster[side][i].startswith("?") for side, i, *_ in unknown) and len(live) > 3:
                 print("      名前にならない枠（「???」など）を、後の試合の画面で読み直します…")
-                later = [scan.full_frame(path, live[k][0] + 8) for k in sorted({len(live) // 2, len(live) - 1})]
+                later = [full_frame(vid, live[k][0] + 8) for k in sorted({len(live) // 2, len(live) - 1})]
                 ai_names |= overlay.reread_later(unknown, roster, lay, later)
             for side, i, *_ in unknown:
                 if not roster[side][i].startswith("?"):

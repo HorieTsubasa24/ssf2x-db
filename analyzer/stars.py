@@ -152,6 +152,7 @@ def read_names(matches, lay, full_frame, ai=True):
                     use_ai = ai and llm.available()
                 name = clean_name(llm.read_name(cell), lay) if use_ai else None
                 if name:
+                    name = overlay.known_name(name, lay)
                     overlay.add_name(lay, name, mask, ai=True)
                     ai_names.add(name)
                 else:
