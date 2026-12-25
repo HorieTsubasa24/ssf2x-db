@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>訂正ページ - スパ2X 対戦データベース</title>
+<style>
+:root { --bg:#f6f6f4; --fg:#1d1d1f; --muted:#6b6b70; --line:#e2e2de; --card:#fff; --p1:#b3261e; --p2:#1f4fb3;
+        --warn:#d4a017; --ok:#2e7d32; --edit:#fff4d6; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#141416; --fg:#ececec; --muted:#9a9aa0; --line:#2c2c30; --card:#1c1c1f; --p1:#ff7b72; --p2:#79a6ff;
+          --edit:#3a3218; }
+}
+* { box-sizing:border-box; }
+body { margin:0; font-family:system-ui,"Yu Gothic UI","Meiryo",sans-serif; background:var(--bg); color:var(--fg); font-size:14px; }
+header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line);
+         padding:10px 16px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+h1 { font-size:17px; margin:0 12px 0 0; }
+main { display:grid; grid-template-columns:minmax(0,1fr) 420px; gap:16px; padding:12px 16px; }
+@media (max-width:1100px) { main { grid-template-columns:1fr; } aside { order:-1; } }
+select, input, button { font:inherit; padding:5px 7px; border:1px solid var(--line); border-radius:6px; background:var(--card); color:var(--fg); }
+button { cursor:pointer; } button:disabled { opacity:.4; cursor:default; }
+button.primary { background:#1f4fb3; color:#fff; border-color:#1f4fb3; }
+button.small { padding:2px 8px; font-size:12px; }
+label.chk { display:flex; gap:4px; align-items:center; color:var(--muted); }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:8px; }
+th, td { padding:4px 6px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+th { font-size:12px; color:var(--muted); font-weight:600; position:sticky; top:52px; background:var(--card); }
+td input.name { width:120px; } td select { max-width:120px; }
+tr.changed td { background:var(--edit); }
+tr.hidden td { opacity:.45; }
+tr.sel td { outline:2px solid #1f4fb3; outline-offset:-2px; }
+.p1 { color:var(--p1); } .p2 { color:var(--p2); }
+.tag { display:inline-block; font-size:11px; padding:0 6px; border-radius:9px; }
+.tag.warn { background:var(--warn); color:#1d1d1f; } .tag.ok { background:var(--ok); color:#fff; } .tag.hid { background:var(--muted); color:#fff; }
+.note { font-size:12px; color:var(--muted); white-space:normal; max-width:260px; }
+a.ts { cursor:pointer; color:inherit; text-decoration:underline; }
+aside { position:sticky; top:64px; align-self:start; display:flex; flex-direction:column; gap:14px; }
+.box { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px; }
+.box h2 { font-size:13px; margin:0 0 8px; color:var(--muted); }
+.box form { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+.box form input.name { width:120px; }
+#player { width:100%; aspect-ratio:16/9; border:0; border-radius:6px; background:#000; }
+#msg { padding:6px 10px; border-radius:6px; display:none; }
+#msg.on { display:block; } #msg.err { background:#f9bebe; color:#5a0c0c; } #msg.info { background:#caecc8; color:#0c3a10; }
+.help { color:var(--muted); font-size:12px; line-height:1.6; margin:0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>訂正ページ</h1>
+  <select id="video"></select>
+  <label class="chk"><input type="checkbox" id="only-unsure"> 要確認だけ</label>
+  <label class="chk"><input type="checkbox" id="show-hidden" checked> 数えない試合も表示</label>
+  <span id="count" class="help"></span>
+  <span style="flex:1"></span>
+  <span id="dirty" class="help"></span>
+  <button id="publish" class="primary">公開サイトに反映</button>
+</header>
+<main>
+  <section>
+    <div id="msg"></div>
+    <table>
+      <thead><tr><th>時刻</th><th>1P 選手</th><th>キャラ</th><th>版</th><th>勝敗</th><th>版</th><th>キャラ</th><th>2P 選手</th><th>残り</th><th>状態</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+  <aside>
+    <div class="box">
+      <h2>動画（時刻をクリックするとその場面から再生）</h2>
+      <iframe id="player" allow="autoplay; encrypted-media" allowfullscreen></iframe>
+    </div>
+    <div class="box">
+      <h2>取りこぼした試合を追加</h2>
+      <form id="add-form">
+        <input name="t" placeholder="時刻 1:23:45" size="9" required>
+        <input name="p1" class="name" list="players" placeholder="1P 選手" required>
+        <select name="c1" class="char"></select>
+        <select name="v1"><option>X</option><option>S</option></select>
+        <select name="w"><option value="1">1P勝ち</option><option value="2">2P勝ち</option></select>
+        <select name="v2"><option>X</option><option>S</option></select>
+        <select name="c2" class="char"></select>
+        <input name="p2" class="name" list="players" placeholder="2P 選手" required>
+        <button>追加</button>
+      </form>
+    </div>
+    <div class="box">
+      <h2>選手名の表記ゆれをまとめる</h2>
+      <form id="alias-form">
+        <input name="alias" class="name" list="players" placeholder="間違った名前" required> →
+        <input name="official" class="name" list="players" placeholder="正しい名前" required>
+        <button>まとめる</button>
+      </form>
+    </div>
+    <div class="box">
+      <h2>東西戦の開始人数（残り数の計算に使う）</h2>
+      <form id="lives-form">
+        1P側 <input name="l1" type="number" min="1" max="99" style="width:60px">
+        2P側 <input name="l2" type="number" min="1" max="99" style="width:60px">
+        <button>変更</button>
+      </form>
+    </div>
+    <p class="help">直した行は「保存」で確定し、確認済みになります（同じ動画を処理し直しても上書きされません）。
+      内容が合っている要確認の試合は「確定」。試合として数えないものは「数えない」。
+      直し終わったら右上の「公開サイトに反映」でGitHubに送ります。</p>
+  </aside>
+</main>
+<datalist id="players"></datalist>
+<script>
+const $ = (s) => document.querySelector(s);
+let D = null, dirty = 0;
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const hms = (t) => `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}`;
+
+function msg(text, kind = "info") {
+  const m = $("#msg"); m.textContent = text; m.className = "on " + kind;
+  clearTimeout(msg.t); msg.t = setTimeout(() => (m.className = ""), kind === "err" ? 8000 : 3000);
+}
+
+async function api(path, body) {
+  const r = await fetch("/api/" + path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Admin": "1" }, body: JSON.stringify(body) });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || "エラー");
+  return j;
+}
+
+function charOptions(sel) {
+  return `<option value="">?</option>` + D.characters.map((c) => `<option value="${c.id}"${c.id === sel ? " selected" : ""}>${esc(c.name_ja)}</option>`).join("");
+}
+const verOptions = (v) => ["X", "S"].map((x) => `<option${x === v ? " selected" : ""}>${x}</option>`).join("");
+
+function render() {
+  const vid = $("#video").value, onlyUnsure = $("#only-unsure").checked, showHidden = $("#show-hidden").checked;
+  const list = D.matches.filter((m) => m.v === vid && (showHidden || !m.hidden) && (!onlyUnsure || (!m.verified && m.note)));
+  $("#count").textContent = `${list.length} 試合`;
+  $("#rows").innerHTML = list.map((m) => {
+    const state = m.hidden ? `<span class="tag hid">数えない</span>` : m.verified ? `<span class="tag ok">確認済</span>`
+      : m.note ? `<span class="tag warn">要確認</span><div class="note">${esc(m.note)}</div>` : "";
+    return `<tr data-id="${m.id}" class="${m.hidden ? "hidden" : ""}">
+      <td><a class="ts" data-t="${m.t}">${hms(m.t)}</a></td>
+      <td><input class="name p1" name="p1" list="players" value="${esc(m.p1)}"></td>
+      <td><select name="c1">${charOptions(m.c1)}</select></td>
+      <td><select name="v1">${verOptions(m.v1)}</select></td>
+      <td><select name="w"><option value="1"${m.w === 1 ? " selected" : ""}>1P勝ち</option><option value="2"${m.w === 2 ? " selected" : ""}>2P勝ち</option></select></td>
+      <td><select name="v2">${verOptions(m.v2)}</select></td>
+      <td><select name="c2">${charOptions(m.c2)}</select></td>
+      <td><input class="name p2" name="p2" list="players" value="${esc(m.p2)}"></td>
+      <td>${m.hidden ? "" : `${m.s1 ?? ""}-${m.s2 ?? ""}`}</td>
+      <td>${state}</td>
+      <td><button class="small save" disabled>保存</button>
+        ${!m.verified && !m.hidden ? `<button class="small ok">確定</button>` : ""}
+        <button class="small hide">${m.hidden ? "戻す" : "数えない"}</button></td></tr>`;
+  }).join("") || `<tr><td colspan="11" class="help">該当する試合はありません</td></tr>`;
+  const v = D.videos.find((x) => x.id === vid);
+  if (v) { $("#lives-form [name=l1]").value = v.lives1 ?? ""; $("#lives-form [name=l2]").value = v.lives2 ?? ""; }
+}
+
+function load(data, keepVideo = true) {
+  D = data;
+  const cur = keepVideo ? $("#video").value : "";
+  $("#video").innerHTML = D.videos.map((v) => {
+    const n = D.matches.filter((m) => m.v === v.id && !m.verified && !m.hidden && m.note).length;
+    return `<option value="${v.id}">${esc(v.held_on || "")} ${esc(v.title)}${n ? `（要確認 ${n}）` : ""}</option>`;
+  }).join("");
+  if (cur && D.videos.some((v) => v.id === cur)) $("#video").value = cur;
+  $("#players").innerHTML = D.players.map((p) => `<option value="${esc(p)}">`).join("");
+  document.querySelectorAll("select.char").forEach((s) => (s.innerHTML = charOptions("")));
+  render();
+}
+
+function play(t) {
+  $("#player").src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent($("#video").value)}?start=${t}&autoplay=1`;
+}
+
+async function act(path, body, done) {
+  try { load(await api(path, body)); dirty++; $("#dirty").textContent = `未反映の変更 ${dirty} 件`; msg(done); }
+  catch (e) { msg(e.message, "err"); }
+}
+
+$("#rows").addEventListener("input", (e) => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  tr.classList.add("changed"); tr.querySelector(".save").disabled = false;
+});
+$("#rows").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr"); if (!tr) return;
+  document.querySelectorAll("tr.sel").forEach((x) => x.classList.remove("sel")); tr.classList.add("sel");
+  const id = tr.dataset.id;
+  if (e.target.matches("a.ts")) play(e.target.dataset.t);
+  else if (e.target.matches(".save")) {
+    const body = Object.fromEntries([...tr.querySelectorAll("[name]")].map((el) => [el.name, el.value]));
+    act(`save/${id}`, body, "保存しました（確認済み）");
+  } else if (e.target.matches(".ok")) act(`ok/${id}`, {}, "確定しました");
+  else if (e.target.matches(".hide")) {
+    const m = D.matches.find((x) => String(x.id) === id);
+    act(`${m.hidden ? "unhide" : "hide"}/${id}`, {}, m.hidden ? "数える試合に戻しました" : "数えない試合にしました");
+  }
+});
+$("#add-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  act("add", { ...Object.fromEntries(new FormData(e.target)), v: $("#video").value }, "追加しました");
+  e.target.reset();
+});
+$("#alias-form").addEventListener("submit", (e) => {
+  e.preventDefault(); act("alias", Object.fromEntries(new FormData(e.target)), "まとめました"); e.target.reset();
+});
+$("#lives-form").addEventListener("submit", (e) => {
+  e.preventDefault(); act("lives", { ...Object.fromEntries(new FormData(e.target)), v: $("#video").value }, "開始人数を変えました");
+});
+$("#publish").addEventListener("click", async () => {
+  $("#publish").disabled = true; msg("GitHubへ反映しています…");
+  try { const r = await api("publish", {}); msg(r.message); dirty = 0; $("#dirty").textContent = ""; }
+  catch (e) { msg(e.message, "err"); }
+  $("#publish").disabled = false;
+});
+["#video", "#only-unsure", "#show-hidden"].forEach((s) => $(s).addEventListener("change", () => { render(); if (s === "#video") $("#player").src = ""; }));
+window.addEventListener("beforeunload", (e) => { if (document.querySelector("tr.changed")) e.preventDefault(); });
+
+api("data").then((d) => load(d, false)).catch((e) => msg("読み込めませんでした: " + e.message, "err"));
+</script>
+</body>
+</html>
