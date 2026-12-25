@@ -8,7 +8,7 @@
   "format": "東西戦",
   "team1": "東",
   "team2": "西",
-  "part": "\\s*\\d+/\\d+$"
+  "part": "\\s+\\d+/\\d+$"
  },
  "markers": [
   {
