@@ -34,9 +34,11 @@ def full_frame(video, t):
 def scan(frames, lay, cache, rescan=False, margin=60):
     """各秒の判定材料を返す。目印が出ている時間帯（前後 margin 秒を含む）だけ詳しく調べる"""
     cache = Path(cache)
+    rows_key = [lay["rosters"][k]["rows"] for k in ("p1", "p2")]
     if cache.exists() and not rescan:
         z = np.load(cache, allow_pickle=True)
-        if str(z["layout"]) == lay["name"]:
+        # 枠数の記録がない古い結果は、15枠で解析したもの
+        if str(z["layout"]) == lay["name"] and (list(z["rows"]) if "rows" in z.files else [15, 15]) == rows_key:
             return {k: z[k] for k in z.files}
     n = len(frames)
     marker = np.zeros(n)
@@ -62,6 +64,6 @@ def scan(frames, lay, cache, rescan=False, margin=60):
         rows = overlay.highlight_rows(im, lay)
         hl[i] = rows[1], rows[2]
         nb[i, 0], nb[i, 1] = overlay.name_crop(im, lay, 1), overlay.name_crop(im, lay, 2)
-    out = dict(layout=lay["name"], marker=marker, scanned=want, hl=hl, nb=nb, por=por, **F)
+    out = dict(layout=lay["name"], rows=rows_key, marker=marker, scanned=want, hl=hl, nb=nb, por=por, **F)
     np.savez_compressed(cache, **out)
     return out
