@@ -164,7 +164,7 @@ def roster_names(frames_full, lay, new_dir=None):
 
 
 def read_unknown_names(unknown, roster, lay):
-    """辞書にない名前をLLMで読み、辞書に登録して roster を書き換える。読んだ名前の集合を返す。
+    """辞書にない名前をAI（llm.py）で読み、辞書に登録して roster を書き換える。読んだ名前の集合を返す。
     同じ選手の枠は続けて並ぶので、隣り合う行で見た目が同じものはまとめて多数決する"""
     from collections import Counter
     from . import llm

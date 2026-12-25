@@ -3,3 +3,6 @@ opencv-python
 numpy
 pillow
 datasette
+torch
+torchvision
+transformers>=5.27
