@@ -72,8 +72,12 @@ def extract(F, segs, roster):
                          all(not changed(state(j, s), state(i, s)) for j in range(i + 1, i + 4))), kidx[0])
                 for s in (1, 2)}
         games.append({"a": a, "b": b, "loser": int(loser), "kidx": kidx, "pick": pick})
-    # 本編の試合は、開始時に両側のメンバー表が強調されている（それ以前は練習・待機中の対戦）
-    while games and min(_mode(F["hl"][games[0]["kidx"][:5], s - 1]) for s in (1, 2)) < 0:
+    # 本編の試合は、試合中ずっと両側のメンバー表が強調されている（それ以前は練習・待機中の対戦）。
+    # 開始直後に前回の表示の名残が一瞬出ることがあるため、試合中の半分以上で強調されているかで見る
+    def live(g):
+        hl = F["hl"][g["kidx"]]
+        return np.mean((hl[:, 0] >= 0) & (hl[:, 1] >= 0)) >= 0.5
+    while games and not live(games[0]):
         games.pop(0)
     # 2) 東西戦のルールと矛盾する対戦を除く：次の対戦で「勝った側だけ」が交代していれば、
     #    その対戦は数に入らなかった（やり直し・練習など）とみなす
@@ -89,14 +93,26 @@ def extract(F, segs, roster):
             k += 1
 
     out, prev, prev_loser = [], {1: None, 2: None}, None
-    for g in games:
+    for gi, g in enumerate(games):
         a, b, loser, kidx = g["a"], g["b"], g["loser"], g["kidx"]
+        nxt = games[gi + 1] if gi + 1 < len(games) else None
         m = {"start": a, "end": b, "winner": 2 if loser == 1 else 1, "unsure": []}
         for s in (1, 2):
             pick = g["pick"][s]
             # 前の試合で負けた側が、試合の最後まで前の試合と同じ表示なら Unknown
             if prev_loser == s and not changed(state(pick, s), prev[s]):
                 pick = None
+                # 試合後、次の試合までの間に「前の試合とも次の試合とも違う表示」が出ていれば、
+                # 終わった試合の分の遅れた修正とみなす（推定なので要確認にする）
+                end = nxt["a"] if nxt else min(b + 60, len(ko))
+                nstate = state(nxt["pick"][s], s) if nxt else None
+                for i in range(b, end - 2):
+                    st = state(i, s)
+                    if (st[0] >= 0 and changed(st, prev[s]) and (nstate is None or changed(st, nstate))
+                            and not changed(state(i + 1, s), st) and not changed(state(i + 2, s), st)):
+                        pick = i
+                        m["unsure"].append(f"{s}Pの選手名は試合後に修正された表示から推定")
+                        break
             if pick is None:
                 m[f"p{s}"] = UNKNOWN
                 m["unsure"].append(f"{s}Pの選手名の切り替わりなし")
