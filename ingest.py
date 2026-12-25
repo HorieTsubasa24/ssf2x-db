@@ -132,6 +132,10 @@ def main():
         if llm.available():
             print(f"      辞書にない名前が {len(unknown)} 行あります。AI（{llm.MODEL}）で読み取ります…")
             ai_names = overlay.read_unknown_names(unknown, roster, lay)
+            if any(roster[side][i].startswith("?") for side, i, *_ in unknown) and len(live) > 3:
+                print("      名前にならない枠（「???」など）を、後の試合の画面で読み直します…")
+                later = [scan.full_frame(path, live[k][0] + 8) for k in sorted({len(live) // 2, len(live) - 1})]
+                ai_names |= overlay.reread_later(unknown, roster, lay, later)
             for side, i, *_ in unknown:
                 if not roster[side][i].startswith("?"):
                     (new_dir / f"{side}P_{i + 1:02d}.png").unlink(missing_ok=True)

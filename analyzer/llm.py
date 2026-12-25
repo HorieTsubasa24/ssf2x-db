@@ -92,7 +92,8 @@ def read_name(img):
     text = out.split('"')[0].split("\\n")[0].strip().strip("「」'` 　")
     # フォルダ名に使えない文字は除く
     text = "".join(ch for ch in text if ch not in '\\/:*?"<>|\r\n\t')
-    return text or None
+    # 「???」（選手が未発表の枠）など、文字や数字を含まないものは名前ではない
+    return text if any(ch.isalnum() for ch in text) else None
 
 
 if __name__ == "__main__":

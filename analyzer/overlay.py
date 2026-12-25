@@ -190,6 +190,29 @@ def read_unknown_names(unknown, roster, lay):
     return read
 
 
+def reread_later(unknown, roster, lay, frames):
+    """序盤の画面で名前にならなかった枠を、後の試合の画面で読み直す。AIが読んだ名前の集合を返す。
+    選手が未発表の枠は「???」と表示され、配信の途中で名前に書き換わることがあるため"""
+    read = set()
+    for f in frames:
+        rest = []
+        for side, i, *_ in unknown:
+            if not roster[side][i].startswith("?"):
+                continue
+            cell = roster_cells(f, lay, side)[i]
+            m = name_mask(cell)
+            if m is None:
+                continue
+            n, sc = match_name(m, lay)
+            if sc >= NAME_MIN:
+                roster[side][i] = n
+            else:
+                rest.append((side, i, m, cell))
+        if rest:
+            read |= read_unknown_names(rest, roster, lay)
+    return read
+
+
 def add_name(lay, name, mask, ai=False):
     """名前画像を辞書に登録する。ai=True はAIが読んだ名前で、人が確かめるまで印（AIファイル）を残す"""
     from .util import imwrite

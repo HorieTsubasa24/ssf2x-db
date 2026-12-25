@@ -53,6 +53,7 @@ python ingest.py https://www.youtube.com/watch?v=XXXXXXXXXXX             # DBに
 辞書にない選手名は、手元のPCで動く日本語OCRモデル [Stockmark-OCR](https://huggingface.co/stockmark/Stockmark-OCR)（0.8B、Apache 2.0、無料・オフライン）で読み、辞書に登録する。
 - 準備（最初の1回）：`pip install -r requirements.txt` のあと `python -m analyzer.llm`（モデル約3.4GBをダウンロード）。準備していなければ従来どおり手入力
 - GPU版の PyTorch が入っていればGPU、なければCPUで動く
+- 序盤に「???」（未発表）だった枠は、後の試合の画面で読み直す
 - AIが読んだ名前の試合は「要確認」になる。合っていれば `python fix.py ok 試合ID`（その選手名のAIの印も消える）、
   違っていれば `python fix.py set 試合ID p1=正しい名前` と `python fix.py alias 間違った名前 正しい名前`
 
