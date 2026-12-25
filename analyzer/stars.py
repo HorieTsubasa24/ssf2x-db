@@ -16,7 +16,8 @@ import numpy as np
 from . import game, overlay
 from .util import imread
 
-STAR = {1: ((0, 20, 17, 41), (13, 20, 34, 41)), 2: ((367, 20, 384, 41), (350, 20, 371, 41))}  # 1つ目, 2つ目
+STAR = {1: (0, 14, 48, 46), 2: (336, 14, 384, 46)}  # 勝ち星が並ぶ帯（画面位置の検出のずれを見込んで広めに取る）
+STAR_GAP = 10       # 隣の星とみなす最小の間隔
 STAR_MIN = 0.60
 KO_MIN = 0.6
 VS_MIN = 0.12       # VS画面の紫の地がこの割合を超える（対戦中は0.1未満。古い回は色が薄く0.1〜0.3）
@@ -27,11 +28,18 @@ _star = None
 
 
 def star_scores(g):
-    """勝ち星の一致度 [1Pの1つ目, 1Pの2つ目, 2Pの1つ目, 2Pの2つ目]"""
+    """勝ち星の一致度 [1Pの1番目, 1Pの2番目, 2Pの1番目, 2Pの2番目]。帯の中で星に似た場所を、似ている順に2か所探す"""
     global _star
     if _star is None:
         _star = imread(str(game.TPL / "star.png"))
-    return [float(cv2.matchTemplate(game.crop(g, b), _star, cv2.TM_CCOEFF_NORMED).max()) for s in (1, 2) for b in STAR[s]]
+    out = []
+    for s in (1, 2):
+        r = cv2.matchTemplate(game.crop(g, STAR[s]), _star, cv2.TM_CCOEFF_NORMED).max(axis=0)
+        x = int(r.argmax())
+        out.append(float(r[x]))
+        r[max(0, x - STAR_GAP + 1):x + STAR_GAP] = -1
+        out.append(float(r.max()))
+    return out
 
 
 def vs_score(g):
@@ -121,6 +129,10 @@ def extract(F, lay):
             frac = float(np.mean(F[f"gauge{s}"][kidx] >= game.GAUGE_MIN))
             m[f"v{s}"] = "X" if (cid == "akuma" or frac > GAUGE_FRAC) else "S"
         out.append(m)
+    # 動画の最後に、決着後のCPU戦の始まりが映ることがある。決着がなく、両側の選手名が前の試合のままなら除く
+    if len(out) > 1 and out[-1]["winner"] is None and out[-2]["winner"] and \
+            not any(_changed(F, out[-2][f"pick{s}"], out[-1][f"pick{s}"], s) for s in (1, 2)):
+        out.pop()
     # 東西戦では負けた側だけが交代する。合わないところは要確認にする（エキシビションは対象外）
     for g, h in zip(out, out[1:]):
         if g["exhibition"] or h["exhibition"] or g["winner"] is None:
