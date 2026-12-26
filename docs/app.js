@@ -43,6 +43,9 @@ const plLink = (id) => `<a class="pl" href="${href({ view: "player", name: P[id]
 const chLink = (k) => (k ? `<a class="cl" href="${href({ view: "matchup", a: k })}">${esc(cname(k))}</a>` : "?");
 const evLink = (e) => `<a class="pl" href="${href({ view: "matches", eid: e.id })}">${esc(e.name)}</a>`;
 const recCells = (r) => `<td class="r">${r.n}</td><td class="r">${r.w}</td><td class="r">${r.l}</td><td class="r">${pct(r.w, r.l)}</td>`;
+// 手元の動画ファイルから登録した動画（IDが file- で始まる）はYouTubeのIDが無いので、リンクにしない
+const ytLink = (id, label, t) => id.startsWith("file-") ? `<span class="ts">${label}</span>`
+  : `<a class="ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(id)}${t == null ? "" : `&t=${t}s`}" target="_blank" rel="noopener">${label}</a>`;
 const empty = (cols, msg = "該当するデータはありません") => `<tr><td colspan="${cols}" class="empty">${msg}</td></tr>`;
 
 function matchRow({ m }) {
@@ -50,7 +53,7 @@ function matchRow({ m }) {
   return `<tr>
     <td class="ch">${esc(e.held_on || "")}</td>
     <td class="vt" title="${esc(e.name)}">${e.id ? evLink(e) : ""}</td>
-    <td><a class="ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(m.v)}&t=${m.t}s" target="_blank" rel="noopener">${hms(m.t)}</a>${m.n ? ` <span class="warn" title="要確認：${esc(m.n)}">要確認</span>` : ""}${m.x ? ` <span class="ch">エキシビション</span>` : ""}</td>
+    <td>${ytLink(m.v, hms(m.t), m.t)}${m.n ? ` <span class="warn" title="要確認：${esc(m.n)}">要確認</span>` : ""}${m.x ? ` <span class="ch">エキシビション</span>` : ""}</td>
     <td class="r side1 ${r1}">${plLink(m.p1)} <span class="ch">${chLink(ck(m.c1, m.v1))}</span></td>
     <td class="vs">${m.w === 1 ? "○ - ●" : m.w === 2 ? "● - ○" : "vs"}</td>
     <td class="side2 ${r2}"><span class="ch">${chLink(ck(m.c2, m.v2))}</span> ${plLink(m.p2)}</td>
@@ -104,7 +107,7 @@ function renderEvents() {
     const vids = D.videos.filter((v) => v.e === e.id);
     return `<tr><td class="ch">${esc(e.held_on || "")}</td><td>${evLink(e)}</td><td class="ch">${esc(e.series || "")}</td>
       <td class="ch">${esc(e.format || "")}</td><td class="r">${ms.length}</td><td class="r">${ppl.size}</td>
-      <td>${vids.map((v, i) => `<a class="ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(v.id)}" target="_blank" rel="noopener">${vids.length > 1 ? "Part" + (i + 1) : "YouTube"}</a>`).join(" ")}</td></tr>`;
+      <td>${vids.map((v, i) => ytLink(v.id, vids.length > 1 ? "Part" + (i + 1) : v.id.startsWith("file-") ? "—" : "YouTube")).join(" ")}</td></tr>`;
   });
   $("#event-rows").innerHTML = rows.join("") || empty(7, "該当するイベントはありません");
 }

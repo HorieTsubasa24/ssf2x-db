@@ -28,7 +28,9 @@ def full_frame(video, t):
     """元の解像度の画面を1枚取り出す（メンバー表の名前の照合用）"""
     r = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", str(t), "-i", str(video), "-frames:v", "1",
                         "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, check=True)
-    return cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_COLOR)
+    im = cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_COLOR)
+    # 名前の見本は720pで作ってあるので、手元の1080pの動画なども720pにそろえる
+    return cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA) if im.shape[0] > 720 else im
 
 
 def scan(frames, lay, cache, rescan=False, margin=60):

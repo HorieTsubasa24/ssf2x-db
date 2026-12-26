@@ -2,6 +2,8 @@
 
 使い方:
     python ingest.py https://www.youtube.com/watch?v=XXXXXXXXXXX
+    python ingest.py "C:/.../動画.mp4"     # 手元の動画ファイル（ファイルは消さない）
+    python ingest.py 動画.mp4 --url URL    # YouTubeの動画と結び付ける（時刻のリンクが付く）
     python ingest.py URL --dry-run      # DBに書かず結果だけ表示
     python ingest.py URL --rescan       # 画面解析をやり直す
 
@@ -14,17 +16,30 @@
     6. DBに登録 → docs/data/db.json を書き出し
 """
 import argparse
+import csv
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from analyzer import extract, overlay, scan
 from db import ROOT, connect, add_event, add_video, add_match, recompute_scores
 
 VIDEO_DIR = ROOT / "videos"
 CACHE_DIR = ROOT / "cache"
+LOCAL = {}   # 手元の動画ファイルを渡されたとき：動画ID → ファイル
+
+
+
+def yt_dlp(*args):
+    """yt-dlp のコマンド。環境変数 YTDLP_COOKIES に cookies.txt の場所を入れると、ログインした状態で取得する"""
+    ck = os.environ.get("YTDLP_COOKIES")
+    login = ["--cookies", ck, "--js-runtimes", "node", "--remote-components", "ejs:github"] if ck else []
+    return [sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist", *login, *args]
 
 
 def youtube_id(url):
@@ -34,11 +49,53 @@ def youtube_id(url):
     return m.group(1)
 
 
+def local_video(path, url=None):
+    """手元の動画ファイルの動画IDを決め、動画情報を cache/ に書く。YouTubeには接続しない。
+    ID: --url の指定 > ファイル名の [ID] > 同じフォルダの youtube_videos*.csv で題名が同じ動画 > ファイルから作る「file-…」"""
+    path = Path(path).resolve()
+    key = lambda s: re.sub(r"[\W_]", "", s).lower()   # ファイル名に使えない記号の違いは無視する
+    title, vid = path.stem, None
+    m = re.search(r"\s*\[([\w-]{11})\]$", title)
+    if m:
+        title, vid = title[:m.start()], m[1]
+    hits = {}
+    for f in sorted(path.parent.glob("youtube_videos*.csv")):
+        with open(f, encoding="utf-8-sig", newline="") as fp:
+            for r in csv.DictReader(fp):
+                if r.get("URL") and key(r.get("Title") or "") == key(title):
+                    hits[youtube_id(r["URL"])] = r["Title"]
+    if url:
+        vid = youtube_id(url)
+    elif not vid and len(hits) > 1:
+        sys.exit(f"同じ題名の動画が一覧に {len(hits)} 本あります。--url で指定してください: {'、'.join(hits)}")
+    elif not vid and hits:
+        vid = next(iter(hits))
+    if vid in hits:
+        title = hits[vid]
+    else:   # 「2026_09_01」「 _East」のように置き換わった記号を戻す
+        title = re.sub(r"(20\d\d)_(\d{1,2})_(\d{1,2})", r"\1/\2/\3", title)
+        title = re.sub(r"(?<=\s)(\d+)_(\d+)$", r"\1/\2", title).replace(" _", " :")
+    if not vid:
+        with open(path, "rb") as fp:
+            vid = "file-" + hashlib.sha1(str(path.stat().st_size).encode() + fp.read(1 << 20)).hexdigest()[:10]
+    LOCAL[vid] = path
+    meta = CACHE_DIR / vid / "meta.json"
+    if not meta.exists():
+        dur = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                             capture_output=True, text=True, check=True).stdout
+        meta.parent.mkdir(parents=True, exist_ok=True)
+        meta.write_text(json.dumps({"title": title, "duration": int(float(dur)),
+                                    "upload_date": datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y%m%d")},
+                                   ensure_ascii=False), encoding="utf-8")
+    print(f"動画ファイル: {path.name} → " + ("YouTubeのIDが分からないので、時刻のリンクは付きません" if vid.startswith("file-") else f"YouTube {vid}"))
+    return vid
+
+
 def fetch_meta(vid):
     path = CACHE_DIR / vid / "meta.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        out = subprocess.run([sys.executable, "-m", "yt_dlp", "--no-warnings", "-j", f"https://www.youtube.com/watch?v={vid}"],
+        out = subprocess.run(yt_dlp("-j", f"https://www.youtube.com/watch?v={vid}"),
                              capture_output=True, text=True, encoding="utf-8", check=True).stdout
         path.write_text(out, encoding="utf-8")
     d = json.loads(path.read_text(encoding="utf-8"))
@@ -54,13 +111,15 @@ def fetch_meta(vid):
 
 
 def download(vid):
+    if vid in LOCAL:
+        return LOCAL[vid]
     found = [p for p in VIDEO_DIR.glob(f"{vid}.*") if p.suffix in (".mp4", ".webm", ".mkv")]
     if found:
         return found[0]
     VIDEO_DIR.mkdir(exist_ok=True)
     # 解析には720p・音声なしで十分
-    subprocess.run([sys.executable, "-m", "yt_dlp", "--no-warnings", "-f", "136/bv*[height<=720][ext=mp4]/bv*[height<=720]",
-                    "-o", str(VIDEO_DIR / "%(id)s.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"], check=True)
+    subprocess.run(yt_dlp("-f", "136/bv*[height<=720][ext=mp4]/bv*[height<=720]",
+                    "-o", str(VIDEO_DIR / "%(id)s.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"), check=True)
     return download(vid)
 
 
@@ -91,7 +150,7 @@ def extract_stars(vid, frames, lay, rescan):
     print(f"[4/6] 試合の範囲: {fmt(matches[0]['start'])} 〜 {fmt(matches[-1]['end'])}")
     ai_names, unknown = stars.read_names(matches, lay, lambda t: full_frame(vid, t))
     if ai_names:
-        print(f"      AI（{llm.MODEL}）が読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み。試合は要確認にします）")
+        print(f"      AI（{llm.MODEL}）が読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み）")
     if unknown:
         new_dir = CACHE_DIR / vid / "new_names"
         new_dir.mkdir(exist_ok=True)
@@ -107,14 +166,15 @@ def fmt(t):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("url")
+    ap.add_argument("url", help="YouTubeのURL、または動画ファイル")
+    ap.add_argument("--url", dest="link", help="動画ファイルを渡すとき、同じ動画のYouTubeのURL")
     ap.add_argument("--dry-run", action="store_true", help="DBに書き込まない")
     ap.add_argument("--rescan", action="store_true", help="画面解析をやり直す")
     a = ap.parse_args()
 
     import numpy as np
     from analyzer.util import imread, imwrite
-    vid = youtube_id(a.url)
+    vid = local_video(a.url, a.link) if Path(a.url).is_file() else youtube_id(a.url)
     meta = fetch_meta(vid)
     print(f"[1/6] {meta['title']}（{meta['held_on']}、{fmt(meta['duration'])}）")
     # 静止画への変換が済んでいれば、動画が消してあってもダウンロードし直さない
@@ -156,7 +216,7 @@ def main():
                 lay["game_rect"] = lay["game_rect_known"]
             print(f"      使う位置: {'いつもの位置' if lay['game_rect'] is lay['game_rect_known'] else '検出した位置'}")
     if lay.get("extractor") == "stars":
-        register(a, vid, meta, lay, extract_stars(vid, frames, lay, a.rescan), overlay.ai_names(), [None, None])
+        register(a, vid, meta, lay, extract_stars(vid, frames, lay, a.rescan), [None, None])
         return
     on = [im for im in (imread(str(f)) for f in frames[::60]) if overlay.marker_score(im, lay) >= lay["marker_min"]]
     n1, n2 = overlay.fit_rosters(on, lay, vid)
@@ -193,7 +253,7 @@ def main():
                     (new_dir / f"{side}P_{i + 1:02d}.png").unlink(missing_ok=True)
             unknown = [u for u in unknown if roster[u[0]][u[1]].startswith("?")]
             if ai_names:
-                print(f"      AIが読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み。試合は要確認にします）")
+                print(f"      AIが読んだ名前: {'、'.join(sorted(ai_names))}（辞書に登録済み）")
     for s in (1, 2):
         print(f"      {s}P側のメンバー表: {'、'.join(dict.fromkeys(n for n in roster[s] if n))}")
     if unknown:
@@ -208,18 +268,13 @@ def main():
                     ai_names.add(seen[t, s])
             return seen[t, s]
     matches = extract.extract(F, segs, roster, bar)
-    ai_names = overlay.ai_names()   # AIが読んで、まだ人が確かめていない名前（確認済みの名前は対象外）
     lives = [sum(1 for n in roster[side] if n) for side in (1, 2)]
-    register(a, vid, meta, lay, matches, ai_names, lives)
+    register(a, vid, meta, lay, matches, lives)
 
 
-def register(a, vid, meta, lay, matches, ai_names, lives):
+def register(a, vid, meta, lay, matches, lives):
     """抽出した試合を表示し、DBに登録する（どの大会でも共通）"""
     from analyzer.util import imwrite
-    for m in matches:
-        for side in (1, 2):
-            if m[f"p{side}"] in ai_names:
-                m["unsure"].append(f"{side}Pの選手名はAIが読んだもの")
     # キャラの見本に無い顔アイコンは書き出して、chars.py で登録できるようにする
     char_dir = CACHE_DIR / vid / "new_chars"
     unknown_chars = [(k, s_, m[f"por{s_}"]) for k, m in enumerate(matches, 1) for s_ in (1, 2) if m[f"c{s_}"] is None]

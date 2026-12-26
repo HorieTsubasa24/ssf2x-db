@@ -233,6 +233,7 @@ def known_name(name, lay):
     """大文字・小文字、全角・半角、空白だけが違う名前が辞書にあれば、その表記にそろえる（tani → Tani）"""
     import unicodedata
     key = lambda s: "".join(unicodedata.normalize("NFKC", s).casefold().split())
+    name = name.rstrip(" .") or name   # 辞書のフォルダ名にそろえる（add_name と同じ）
     return next((n for n, _ in name_dict(lay) if key(n) == key(name)), name)
 
 
@@ -282,6 +283,7 @@ def bar_name(frame, lay, side, ai=False):
 def add_name(lay, name, mask, ai=False):
     """名前画像を辞書に登録する。ai=True はAIが読んだ名前で、人が確かめるまで印（AIファイル）を残す"""
     from .util import imwrite
+    name = name.rstrip(" .")   # Windowsのフォルダ名は末尾の「.」と空白が落ちるので、読んだ名前の側でも除く
     d = LAYOUT_DIR / lay["name"] / "names" / name
     new = not d.exists()
     d.mkdir(parents=True, exist_ok=True)

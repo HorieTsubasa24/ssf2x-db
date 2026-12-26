@@ -1,13 +1,15 @@
-"""動画URLを渡すだけで、解析 → DB登録 → GitHubへ反映（公開サイトの更新）まで行う
+"""動画URL（または手元の動画ファイル）を渡すだけで、解析 → DB登録 → GitHubへ反映（公開サイトの更新）まで行う
 
     python register.py URL [URL ...]     # 複数まとめて渡せる
     python register.py                    # URLを1行ずつ入力（空行で開始）
 
 登録.bat から呼ばれる。
 """
+import re
 import subprocess
 import sys
 from datetime import datetime
+from pathlib import Path
 
 from db import ROOT
 
@@ -23,12 +25,13 @@ def git(*args):
 def main():
     urls = [a for a in sys.argv[1:] if a.strip()]
     if not urls:
-        print("登録する動画のURLを貼り付けてください（複数なら1行に1つ、空行で開始）")
+        print("登録する動画のURLか、動画ファイルの場所を貼り付けてください（複数なら1行に1つ、空行で開始）")
         while True:
             line = input("> ").strip()
             if not line:
                 break
-            urls.extend(line.split())
+            # 動画ファイルの場所は空白を含むことがある（「パスのコピー」の " " 付きにも対応）
+            urls.extend([line] if Path(line).is_file() else [q or w for q, w in re.findall(r'"([^"]+)"|(\S+)', line)])
     if not urls:
         print("URLがありません")
         return 1
@@ -41,7 +44,7 @@ def main():
     if ok:
         git("add", "matches.db", "docs/data/db.json")
         if git("diff", "--cached", "--quiet").returncode != 0:
-            msg = f"データ更新 {datetime.now():%Y-%m-%d %H:%M}（{len(ok)} 本）\n\n" + "\n".join(ok)
+            msg = f"データ更新 {datetime.now():%Y-%m-%d %H:%M}（{len(ok)} 本）\n\n" + "\n".join(Path(u).name if Path(u).is_file() else u for u in ok)
             git("commit", "-m", msg)
             print("\nGitHubへ反映しています…")
             r = git("push")

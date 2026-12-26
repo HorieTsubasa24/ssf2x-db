@@ -170,6 +170,7 @@ function load(data, keepVideo = true) {
 }
 
 function play(t) {
+  if ($("#video").value.startsWith("file-")) return msg("手元の動画から登録したので、ここでは再生できません", "err");
   $("#player").src = `https://www.youtube-nocookie.com/embed/${encodeURIComponent($("#video").value)}?start=${t}&autoplay=1`;
 }
 
