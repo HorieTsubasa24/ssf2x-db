@@ -89,6 +89,8 @@ python fix.py set 12 p2=タイガ c2=ken v2=S w=1
 python fix.py hide 12                   # 試合として数えない
 python fix.py add 動画ID 1:50:46 p1=CKN c1=zangief p2=タイガ c2=ken w=1
 python fix.py alias PECO -L- PECO       # 表記ゆれをまとめる
+python fix.py alias "松(dhalsim)" 松ダル  # そのキャラの試合だけまとめる（以後の登録分に効く。Sキャラ限定なら Sken など）
+python fix.py alias "*PECO*(*ken)" PECO  # 「PECO」を含む名前のケン・Sケンをまとめる（以後の登録分に効く）
 python fix.py lives 動画ID 15 15        # 開始人数を直す
 ```
 
