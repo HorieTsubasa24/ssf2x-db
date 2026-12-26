@@ -37,7 +37,8 @@ def get_data(con):
         "matches": rows(con, "SELECT m.id, m.video_id v, m.start_sec t, a.name p1, m.p1_char c1, m.p1_ver v1, "
                              "b.name p2, m.p2_char c2, m.p2_ver v2, m.winner w, m.team1_score s1, m.team2_score s2, "
                              "m.verified, m.hidden, m.note, m.exhibition x FROM matches m JOIN players a ON a.id=m.p1_player "
-                             "JOIN players b ON b.id=m.p2_player ORDER BY m.video_id, m.start_sec"),
+                             "JOIN players b ON b.id=m.p2_player JOIN videos v ON v.id=m.video_id JOIN events e ON e.id=v.event_id "
+                             "ORDER BY e.held_on DESC, e.id DESC, v.title, m.video_id, m.start_sec"),
         "ai_names": sorted(overlay.ai_names()),
     }
 

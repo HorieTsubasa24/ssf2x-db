@@ -229,10 +229,6 @@ async function init() {
   D.characters.forEach((c) => (C[c.id] = c));
   D.events.forEach((e) => (E[e.id] = e));
   D.videos.forEach((v) => (V[v.id] = v));
-  // 試合は開催日の新しい順（D.events の並び）。同じイベントの中は動画・時刻の順
-  const order = new Map(D.events.map((e, i) => [e.id, i]));
-  D.matches.sort((a, b) => order.get(V[a.v]?.e) - order.get(V[b.v]?.e)
-    || (a.v === b.v ? a.t - b.t : V[a.v].title.localeCompare(V[b.v].title, "ja", { numeric: true }) || (a.v < b.v ? -1 : 1)));
 
   // キャラ選択肢: S版があるキャラは「両方 / X / S」の3つ
   const opts = D.characters.map((c) => c.has_s
