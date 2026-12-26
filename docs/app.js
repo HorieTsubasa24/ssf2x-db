@@ -60,6 +60,42 @@ function matchRow({ m }) {
     <td class="ch">${m.s1 != null ? m.s1 + " - " + m.s2 : ""}</td></tr>`;
 }
 
+// ---- 試合一覧の表示（件数で区切る。一度に全部出すと重くなるため） ----
+const LIMITS = [100, 300, 1000, 0];  // 0 は「すべて」
+let limit = 1000, page = 0, paintMatches = () => {};
+try { const v = localStorage.getItem("matchLimit"); if (v !== null && LIMITS.includes(Number(v))) limit = Number(v); } catch { /* 保存できない環境では既定のまま */ }
+// view の中の tbody に hits を表示し、.pager に件数の切り替えとページ送りを出す
+function showMatches(view, tbody, hits, msg) {
+  page = 0;
+  paintMatches = () => {
+    const size = limit || hits.length || 1, pages = Math.max(1, Math.ceil(hits.length / size));
+    page = Math.min(Math.max(page, 0), pages - 1);
+    const from = page * size, part = hits.slice(from, from + size);
+    $(tbody).innerHTML = part.map(matchRow).join("") || empty(7, msg);
+    const html = `<label>表示件数<select class="limit">${LIMITS.map((n) => `<option value="${n}"${n === limit ? " selected" : ""}>${n || "すべて"}</option>`).join("")}</select></label>`
+      + (hits.length ? `<span>${from + 1}〜${from + part.length} / ${hits.length} 試合</span>` : "")
+      + (pages > 1 ? `<button type="button" data-page="-1"${page ? "" : " disabled"}>← 前へ</button><span>${page + 1} / ${pages} ページ</span><button type="button" data-page="1"${page < pages - 1 ? "" : " disabled"}>次へ →</button>` : "");
+    $$(view + " .pager").forEach((e, i) => { e.innerHTML = i && pages < 2 ? "" : html; });  // 1ページで済むときは下側を出さない
+  };
+  paintMatches();
+}
+function initPager() {
+  addEventListener("change", (ev) => {
+    if (!ev.target.matches?.(".pager .limit")) return;
+    limit = Number(ev.target.value); page = 0;
+    try { localStorage.setItem("matchLimit", limit); } catch { /* その場だけ変える */ }
+    paintMatches();
+  });
+  addEventListener("click", (ev) => {
+    const b = ev.target.closest?.(".pager button");
+    if (!b) return;
+    const view = b.closest(".view");
+    page += Number(b.dataset.page);
+    paintMatches();
+    view.querySelector(".pager").scrollIntoView({ block: "start" });
+  });
+}
+
 // ---- 試合検索 ----
 function eventMatches(e, q) { return !q || norm(e.name).includes(q) || norm(e.series).includes(q); }
 
@@ -95,7 +131,7 @@ function renderMatches() {
   }
   $("#match-summary").innerHTML = parts.join("　");
   $("#clear-eid")?.addEventListener("click", (ev) => { ev.preventDefault(); $("#filters [name=eid]").value = ""; renderMatches(); });
-  $("#match-rows").innerHTML = hits.length ? hits.map(matchRow).join("") : empty(7, "該当する試合はありません");
+  showMatches("#matches", "#match-rows", hits, "該当する試合はありません");
 }
 
 // ---- イベント ----
@@ -164,24 +200,28 @@ function renderChars() {
 
 // ---- キャラ対戦表（組み合わせ） ----
 function renderMatchup(h) {
-  const a = h.a || "", b = h.b || "", split = h.split === "1";
+  const a = h.a || "", b = h.b || "", split = h.split === "1", sel = $("#mu-form [name=series]");
+  sel.value = h.series || "";
+  if (sel.selectedIndex < 0) sel.value = "";  // URLに無いシリーズ名が入っていたら「すべて」
+  const series = sel.value, keep = { series, split: split ? "1" : "" };  // 表の中のリンクでも絞り込みを引き継ぐ
   $("#mu-form [name=a]").value = a; $("#mu-form [name=b]").value = b; $("#mu-form [name=split]").checked = split;
-  const S = allSides().filter((s) => s.c && s.oc);
+  const S = allSides().filter((s) => s.c && s.oc && (!series || eventOf(s.m).series === series));
 
   if (a && b) {  // 特定の組み合わせ
     const list = S.filter((s) => cmatch(a, s.c) && cmatch(b, s.oc)), r = record(list);
     const seen = new Set(), uniq = list.filter((s) => !seen.has(s.m.id) && seen.add(s.m.id));
     $("#mu-summary").innerHTML = a === b ? `${esc(selName(a))} の同キャラ戦 <b>${uniq.length}</b> 試合`
       : `${esc(selName(a))} 対 ${esc(selName(b))}：<b>${r.n}</b>試合、${esc(selName(a))}側の <b>${r.w}</b>勝 <b>${r.l}</b>敗（勝率 ${pct(r.w, r.l)}）`;
-    $("#mu-body").innerHTML = `<div class="table-wrap"><table><thead><tr><th>開催日</th><th>イベント</th><th>時刻</th><th class="r">1P</th><th></th><th>2P</th><th>スコア</th></tr></thead>
-      <tbody>${uniq.map(matchRow).join("") || empty(7, "この組み合わせの試合はありません")}</tbody></table></div>`;
+    $("#mu-body").innerHTML = `<div class="pager"></div><div class="table-wrap"><table><thead><tr><th>開催日</th><th class="evh">イベント<span class="grip" title="ドラッグで幅を変更（ダブルクリックで元に戻す）"></span></th><th>時刻</th><th class="r">1P</th><th></th><th>2P</th><th>スコア</th></tr></thead>
+      <tbody id="mu-rows"></tbody></table></div><div class="pager"></div>`;
+    showMatches("#matchup", "#mu-rows", uniq, "この組み合わせの試合はありません");
   } else if (a) {  // あるキャラの相手キャラ別成績（相手はX/Sを分けて表示）
     const mine = S.filter((s) => cmatch(a, s.c));
     const rows = [...groupBy(mine, (s) => s.oc)].map(([c, l]) => ({ c, ...record(l) })).sort((x, y) => y.n - x.n);
     const r = record(mine);
     $("#mu-summary").innerHTML = `${esc(selName(a))} の相手キャラ別成績（全体 ${r.w}勝 ${r.l}敗・勝率 ${pct(r.w, r.l)}）`;
     $("#mu-body").innerHTML = `<div class="table-wrap"><table><thead><tr><th>相手キャラ</th><th class="r">試合</th><th class="r">勝</th><th class="r">敗</th><th class="r">勝率</th><th></th></tr></thead>
-      <tbody>${rows.map((x) => `<tr><td>${esc(cname(x.c))}</td>${recCells(x)}<td><a class="pl" href="${href({ view: "matchup", a, b: x.c })}">試合を見る</a></td></tr>`).join("") || empty(6)}</tbody></table></div>`;
+      <tbody>${rows.map((x) => `<tr><td>${esc(cname(x.c))}</td>${recCells(x)}<td><a class="pl" href="${href({ view: "matchup", a, b: x.c, ...keep })}">試合を見る</a></td></tr>`).join("") || empty(6)}</tbody></table></div>`;
   } else {  // 全体の対戦表（行キャラから見た勝敗）。split でX版とS版を分ける
     const key = (k) => (split ? k : baseOf(k)), label = (k) => (split ? cname(k) : C[k]?.name_ja ?? k);
     const used = [...new Set(S.map((s) => key(s.c)))].sort((x, y) => csort(split ? x : x + ":X") - csort(split ? y : y + ":X"));
@@ -190,14 +230,38 @@ function renderMatchup(h) {
     $("#mu-body").innerHTML = used.length ? `<div class="table-wrap"><table class="matrix"><thead><tr><th></th>${used.map((c) => `<th>${esc(label(c))}</th>`).join("")}</tr></thead><tbody>
       ${used.map((x) => `<tr><th class="row">${esc(label(x))}</th>${used.map((y) => {
         const l = cell.get(x + "|" + y); if (!l) return "<td></td>";
-        const to = href({ view: "matchup", a: x, b: y });
+        const to = href({ view: "matchup", a: x, b: y, ...keep });
         if (x === y) return `<td class="self"><a href="${to}">${new Set(l.map((s) => s.m.id)).size}戦</a></td>`;
         const r = record(l), t = r.w + r.l ? r.w / (r.w + r.l) : 0.5;
         const bg = `color-mix(in srgb, ${t >= 0.5 ? "var(--p1)" : "var(--p2)"} ${Math.round(Math.abs(t - 0.5) * 70)}%, transparent)`;
         return `<td><a style="background:${bg}" title="${esc(label(x))} 対 ${esc(label(y))}：${r.w}勝${r.l}敗" href="${to}">${r.w}-${r.l}</a></td>`;
       }).join("")}</tr>`).join("")}</tbody></table></div>` : `<p class="empty">データがありません</p>`;
   }
-  history.replaceState(null, "", href({ view: "matchup", a, b, split: split ? "1" : "" }));
+  history.replaceState(null, "", href({ view: "matchup", a, b, ...keep }));
+}
+
+// ---- イベント欄の幅（見出しの右端をドラッグ。次に開いたときも同じ幅にする） ----
+function setEventWidth(w) {
+  const root = document.documentElement;
+  root.classList.toggle("ev-fixed", !!w);
+  if (w) root.style.setProperty("--ev-w", w + "px");
+  try { w ? localStorage.setItem("evWidth", w) : localStorage.removeItem("evWidth"); } catch { /* 保存できない環境では、その場だけ変える */ }
+}
+function initEventWidth() {
+  let saved = 0;
+  try { saved = Number(localStorage.getItem("evWidth")) || 0; } catch { /* 同上 */ }
+  if (saved) setEventWidth(saved);
+  addEventListener("pointerdown", (ev) => {
+    const grip = ev.target.closest?.(".grip");
+    if (!grip) return;
+    ev.preventDefault();
+    const x0 = ev.clientX, w0 = grip.parentElement.offsetWidth;
+    const move = (e) => setEventWidth(Math.round(Math.min(900, Math.max(80, w0 + e.clientX - x0))));
+    const end = () => { grip.classList.remove("on"); removeEventListener("pointermove", move); removeEventListener("pointerup", end); removeEventListener("pointercancel", end); };
+    grip.classList.add("on");
+    addEventListener("pointermove", move); addEventListener("pointerup", end); addEventListener("pointercancel", end);
+  });
+  addEventListener("dblclick", (ev) => { if (ev.target.closest?.(".grip")) setEventWidth(0); });
 }
 
 // ---- 画面切り替え ----
@@ -239,6 +303,9 @@ async function init() {
   const evNames = new Set(D.events.flatMap((e) => [e.name, e.series]).filter(Boolean));
   $("#event-list").innerHTML = [...evNames].map((n) => `<option value="${esc(n)}">`).join("");
 
+  $("#mu-form [name=series]").insertAdjacentHTML("beforeend",
+    [...new Set(D.events.map((e) => e.series).filter(Boolean))].map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join(""));
+
   $("#filters").addEventListener("input", renderMatches);
   $("#filters").addEventListener("reset", () => setTimeout(() => { $("#filters [name=eid]").value = ""; renderMatches(); }));
   $("#event-search").addEventListener("input", renderEvents);
@@ -250,6 +317,8 @@ async function init() {
     sortState[view] = { k, dir: cur.k === k ? -cur.dir : (k === "name" || k === "sort" ? 1 : -1) };
     renderers[view]({});
   }));
+  initEventWidth();
+  initPager();
   addEventListener("hashchange", route);
   route();
 }

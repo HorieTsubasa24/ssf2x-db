@@ -32,10 +32,12 @@
       <button type="reset">クリア</button>
     </form>
     <div id="match-summary" class="summary"></div>
+    <div class="pager"></div>
     <div class="table-wrap"><table>
-      <thead><tr><th>開催日</th><th>イベント</th><th>時刻</th><th class="r">1P</th><th></th><th>2P</th><th>スコア</th></tr></thead>
+      <thead><tr><th>開催日</th><th class="evh">イベント<span class="grip" title="ドラッグで幅を変更（ダブルクリックで元に戻す）"></span></th><th>時刻</th><th class="r">1P</th><th></th><th>2P</th><th>スコア</th></tr></thead>
       <tbody id="match-rows"></tbody>
     </table></div>
+    <div class="pager"></div>
   </section>
 
   <!-- イベント -->
@@ -87,6 +89,7 @@
   <!-- キャラ対戦表（組み合わせ） -->
   <section id="matchup" class="view">
     <form id="mu-form" autocomplete="off">
+      <label>シリーズ<select name="series"><option value="">すべて</option></select></label>
       <label>キャラ<select name="a" class="char-select"><option value="">（全体の対戦表）</option></select></label>
       <label>相手キャラ<select name="b" class="char-select"><option value="">すべて</option></select></label>
       <label class="check"><input type="checkbox" name="split" value="1"> X版とS版を分けて表示</label>
