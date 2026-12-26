@@ -1,6 +1,7 @@
 """DBの初期化と登録用ヘルパー"""
 import os
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 ROOT = Path(__file__).parent
@@ -24,11 +25,16 @@ def connect():
     return con
 
 
-def player_id(con, name, char=None):
-    """表記ゆれ表を見てから、なければ選手を新規登録してIDを返す。
-    同じ名前の別人がいるときは、別名を「松(dhalsim)」のようにキャラID付きで登録すると、そのキャラの試合だけがまとまる"""
-    row = con.execute("SELECT player_id FROM player_aliases WHERE alias IN (?,?) ORDER BY alias=? DESC",
-                      (f"{name}({char})", name, f"{name}({char})")).fetchone()
+def player_id(con, name, char=None, ver=None):
+    """表記ゆれ表を見てから、なければ選手を新規登録してIDを返す。別名は次の書き方もできる
+    - 「松(dhalsim)」「松(Sken)」: そのキャラの試合だけをまとめる（同じ名前の別人がいるとき。S付きはSキャラ限定）
+    - 「*PECO*(*ken)」: 「PECO」を含む名前で、ケン（Sケンも）の試合をまとめる"""
+    full = f"S{char}" if ver == "S" else char
+    row = con.execute("SELECT player_id FROM player_aliases WHERE alias IN (?,?,?) ORDER BY alias=? DESC, alias=? DESC",
+                      (f"{name}({full})", f"{name}({char})", name, f"{name}({full})", f"{name}({char})")).fetchone()
+    if not row and char:
+        row = con.execute("SELECT player_id FROM player_aliases WHERE alias LIKE '*%' AND ? GLOB alias",
+                          (f"{unicodedata.normalize('NFKC', name).upper()}({full})",)).fetchone()
     if row:
         return row[0]
     con.execute("INSERT OR IGNORE INTO players(name) VALUES (?)", (name,))
@@ -65,7 +71,7 @@ def add_match(con, video_id, start_sec, p1, p1_char, p2, p2_char, *, p1_ver=None
         "p1_char=excluded.p1_char, p1_ver=excluded.p1_ver, p1_team=excluded.p1_team, p2_player=excluded.p2_player, "
         "p2_char=excluded.p2_char, p2_ver=excluded.p2_ver, p2_team=excluded.p2_team, winner=excluded.winner, "
         "team1_score=excluded.team1_score, team2_score=excluded.team2_score, note=excluded.note, exhibition=excluded.exhibition WHERE verified=0",
-        (video_id, start_sec, end_sec, player_id(con, p1, p1_char), p1_char, p1_ver, p1_team, player_id(con, p2, p2_char), p2_char,
+        (video_id, start_sec, end_sec, player_id(con, p1, p1_char, p1_ver), p1_char, p1_ver, p1_team, player_id(con, p2, p2_char, p2_ver), p2_char,
          p2_ver, p2_team, winner, team1_score, team2_score, note, verified, exhibition),
     )
 
