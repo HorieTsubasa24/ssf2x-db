@@ -33,12 +33,42 @@ def player_id(con, name, char=None, ver=None):
     row = con.execute("SELECT player_id FROM player_aliases WHERE alias IN (?,?,?) ORDER BY alias=? DESC, alias=? DESC",
                       (f"{name}({full})", f"{name}({char})", name, f"{name}({full})", f"{name}({char})")).fetchone()
     if not row and char:
-        row = con.execute("SELECT player_id FROM player_aliases WHERE alias LIKE '*%' AND ? GLOB alias",
+        row = con.execute("SELECT player_id FROM player_aliases WHERE alias LIKE '*%' AND ? GLOB alias ORDER BY length(alias) DESC",
                           (f"{unicodedata.normalize('NFKC', name).upper()}({full})",)).fetchone()
     if row:
         return row[0]
     con.execute("INSERT OR IGNORE INTO players(name) VALUES (?)", (name,))
     return con.execute("SELECT id FROM players WHERE name=?", (name,)).fetchone()[0]
+
+
+def mark_similar(con, vid, matches):
+    """初めて出た選手名が、同じキャラを使う登録済みの選手名と似ていたら、同一人物か分からないので要確認にする（1人1試合だけ）"""
+    from difflib import SequenceMatcher
+    def key(s):   # 全角半角・大文字小文字・ひらがなカタカナ・記号の違いを無視する
+        s = unicodedata.normalize("NFKC", s).casefold()
+        return "".join(chr(ord(x) - 96) if "ァ" <= x <= "ヶ" else x for x in s if x.isalnum() or x == "ー")
+    known = {}
+    for name, char in con.execute(
+            "SELECT p.name, char FROM (SELECT video_id, verified, p1_player p, p1_char char FROM matches WHERE hidden=0 "
+            "UNION ALL SELECT video_id, verified, p2_player, p2_char FROM matches WHERE hidden=0) m "
+            "JOIN players p ON p.id=m.p WHERE video_id<>? OR verified=1", (vid,)):
+        known.setdefault(name, set()).add(char)
+    done = set()
+    for m in matches:
+        for s in (1, 2):
+            pid = player_id(con, m[f"p{s}"], m[f"c{s}"], m[f"v{s}"])
+            name = con.execute("SELECT name FROM players WHERE id=?", (pid,)).fetchone()[0]
+            if name in known or name in done or name == "Unknown" or name.startswith("?"):
+                continue
+            if con.execute("SELECT 1 FROM player_aliases WHERE player_id=?", (pid,)).fetchone():
+                continue   # 人が表記をまとめた選手は確認済み
+            done.add(name)
+            like = [(SequenceMatcher(None, *sorted((key(name), key(n)), key=len)).ratio(), n)
+                    for n, chars in known.items() if m[f"c{s}"] in chars]
+            like = [n for r, n in sorted(like, reverse=True) if r >= 0.6][:3]
+            if like:
+                m["unsure"].append(f"「{name}」は「{'」「'.join(like)}」と同一人物か未確認")
+    con.rollback()   # 名前を調べるために作られた選手を残さない
 
 
 def add_event(con, name, held_on=None, *, series=None, format=None, team1="東", team2="西"):

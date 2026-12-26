@@ -27,7 +27,7 @@ from datetime import datetime
 from pathlib import Path
 
 from analyzer import extract, overlay, scan
-from db import ROOT, connect, add_event, add_video, add_match, recompute_scores
+from db import ROOT, connect, add_event, add_video, add_match, mark_similar, recompute_scores
 
 VIDEO_DIR = ROOT / "videos"
 CACHE_DIR = ROOT / "cache"
@@ -286,6 +286,7 @@ def register(a, vid, meta, lay, matches, lives):
         print(f"        python chars.py {vid} でキャラを登録してから再実行してください")
     print(f"[5/6] 試合: {len(matches)} 件")
     cname = lambda c, v: ("S" if v == "S" else "") + (c or "?")
+    mark_similar(connect(), vid, matches)
     for k, m in enumerate(matches, 1):
         w = {1: "1P勝ち", 2: "2P勝ち", None: "勝敗不明"}[m["winner"]]
         ex = "  [エキシビション]" if m.get("exhibition") else ""
