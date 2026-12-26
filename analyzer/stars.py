@@ -129,6 +129,9 @@ def extract(F, lay):
             frac = float(np.mean(F[f"gauge{s}"][kidx] >= game.GAUGE_MIN))
             m[f"v{s}"] = "X" if (cid == "akuma" or frac > GAUGE_FRAC) else "S"
         out.append(m)
+    # 挑戦者が入る直前のCPU戦が映ることがある。決着がなく、両側の選手名が次の試合と同じなら除く
+    out = [m for m, h in zip(out, out[1:] + [None]) if m["winner"] or h is None or
+           any(_changed(F, m[f"pick{s}"], h[f"pick{s}"], s) for s in (1, 2))]
     # 動画の最後に、決着後のCPU戦などが映ることがある。最後に決着した試合より後で、両側の選手名がそのままなら除く
     last = max((i for i, m in enumerate(out) if m["winner"]), default=None)
     if last is not None:
