@@ -25,17 +25,32 @@ def segments(F, lay):
     return [(int(a), int(b)) for a, b in segs if b - a + 1 >= min_len]
 
 
-def find_games(F, segs):
+def find_games(F, segs, opening=False):
     """「キャラ選択画面 → 対戦（KOマークあり）→ 負けた側にCONTINUE」を1試合とする。
-    CONTINUE の後、次のキャラ選択までに出る対戦（CPU戦・乱入待ち）は数えない。"""
+    CONTINUE の後、次のキャラ選択までに出る対戦（CPU戦・乱入待ち）は数えない。
+    opening=True なら、メンバー表が両側とも光り始めた秒も試合の区切りとみなす
+    （練習対戦からキャラ選択なしで本編が始まったとき用）。"""
     sel, ko = F["sel"] > 0.6, F["ko"] > 0.6
     con = np.where(F["con1"] > 0.6, 1, np.where(F["con2"] > 0.6, 2, 0))
+    # 対戦中に1秒だけ誤って検出されることがあるので、続けて映るもの（3秒のうち2秒以上）を使う。
+    # 1秒だけのものは、すぐ（12秒以内に）キャラ選択へ移り、その間に続けて映るものがないときに限る
+    held = np.array([bool(c) and (con[k:k + 3] == c).sum() >= 2 for k, c in enumerate(con)])
+    con = np.array([c if held[k] or (c and sel[k:k + 13].any() and not held[k:k + 13].any()) else 0
+                    for k, c in enumerate(con)])
     inside = np.zeros(len(ko), bool)
     for a, b in segs:
         inside[a:b + 1] = True
+    first = -1
+    if opening:
+        both = (F["hl"] >= 0).all(axis=1) & inside
+        first = next((k for k in np.flatnonzero(both) if both[k:k + 30].mean() > 0.9), -1)
     games, start, wait_select, i = [], None, False, 0
     while i < len(ko):
-        if sel[i]:
+        if sel[i] or i == first:
+            if sel[i] and start is not None:
+                side = _replaced(F, start, i, ko)
+                if side:
+                    games.append((start, i, side))
             start, wait_select = None, False
         elif not wait_select:
             if ko[i] and start is None and not con[i] and inside[i]:
@@ -47,16 +62,49 @@ def find_games(F, segs):
     return games
 
 
+def _replaced(F, start, end, ko):
+    """CONTINUE が映らないままキャラ選択へ移った対戦（KOマークが30秒以上）で、負けた側を返す（分からなければ 0）。
+    次の対戦でメンバー表の強調行が片側だけ別の行に移っていれば、その側が負けて交代したとみなす"""
+    during = [i for i in range(start, end) if ko[i]]
+    if len(during) < 30:
+        return 0
+    k = next((i for i in range(end, min(end + 60, len(ko))) if ko[i] and F["sel"][i] <= 0.6), None)
+    if k is None:
+        return 0
+    row = lambda idx, s: _mode(F["hl"][idx, s].tolist())
+    old = [row(during, s) for s in (0, 1)]
+    new = [row(list(range(k, min(k + 20, len(ko)))), s) for s in (0, 1)]
+    if min(old + new) < 0:
+        return 0
+    moved = [a != b for a, b in zip(old, new)]
+    return 1 if moved == [True, False] else 2 if moved == [False, True] else 0
+
+
 def _mode(vals, ignore=-1):
     c = Counter(v for v in vals if v != ignore)
     return c.most_common(1)[0][0] if c else ignore
 
 
 def extract(F, segs, roster, bar=None):
+    """試合の一覧を返す（引数は _extract と同じ）。どちらの残り数も0にならずに終わるときは、最初の試合が
+    練習対戦と続いていて落ちた可能性があるので、それを足して決着がつく場合だけ足した結果を使う。"""
+    out = _extract(F, segs, roster, bar)
+    if not _decided(out):
+        alt = _extract(F, segs, roster, bar, opening=True)
+        if _decided(alt) and len(alt) == len(out) + 1:
+            return alt
+    return out
+
+
+def _decided(out):
+    return bool(out) and min(out[-1]["s1"], out[-1]["s2"]) <= 0
+
+
+def _extract(F, segs, roster, bar=None, opening=False):
     """試合の一覧を返す。roster = {1: [行ごとの名前], 2: [...]}
     bar(秒, 側) は選手名欄から読んだ名前（読めなければ None）。メンバー表の強調行より確実なので優先する"""
     ko = F["ko"] > 0.6
-    raw = find_games(F, segs)
+    raw = find_games(F, segs, opening)
     # 表示の状態 = (強調行, 選手名欄の画像)。どちらかが変われば「切り替わった」とみなす
     state = lambda i, s: (int(F["hl"][i, s - 1]), F["nb"][i, s - 1].astype(float))
     changed = lambda st, ref: ref is None or st[0] != ref[0] or np.abs(st[1] - ref[1]).mean() > NAME_DIFF
@@ -70,7 +118,7 @@ def extract(F, segs, roster, bar=None):
         # 試合終了直前（CONTINUE の数秒前）の修正も拾えるよう、安定の確認は試合後の数秒も含めて見る
         tail = range(kidx[0], min(b + 4, len(ko)))
         pick = {s: next((i for i in reversed(tail) if i <= b and
-                         all(not changed(state(j, s), state(i, s)) for j in range(i + 1, i + 4))), kidx[0])
+                         all(not changed(state(j, s), state(i, s)) for j in range(i + 1, min(i + 4, len(ko))))), kidx[0])
                 for s in (1, 2)}
         games.append({"a": a, "b": b, "loser": int(loser), "kidx": kidx, "pick": pick})
     # 本編の試合は、試合中ずっと両側のメンバー表が強調されている（それ以前は練習・待機中の対戦）。
