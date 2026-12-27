@@ -24,6 +24,7 @@ VS_MIN = 0.12       # VS画面の紫の地がこの割合を超える（対戦�
 NAME_DIFF = 3       # 選手名欄の画像の差がこれを超えれば別の表示（実測: 同じ名前は2.1以下、別の名前は3.9以上）
 GAUGE_BOX = {1: (2, 250, 86, 286), 2: (300, 250, 384, 286)}  # ゲージの周り（位置のずれを見込んで広めに取る）
 GAUGE_NEAR = 0.3    # ゲージの判別の中央値が0を超えればX版（実測: S版は-0.48以下、X版は0.42以上）。0との差がこれ以内なら目で確かめる
+GAUGE_SAMPLES = 60  # ゲージの位置を測るのに使う対戦中の画面の数
 KEYS = ("marker", "ko", "s11", "s12", "s21", "s22", "vs", "head", "shape1", "shape2")
 _star = None
 _shape = None
@@ -54,14 +55,51 @@ def gauge_feat(c, side):
     return np.sqrt(h / (h.sum(-1, keepdims=True).mean() + 8)).ravel()
 
 
-def gauge_scores(g):
+def _gauge_crop(g, side, off):
+    (x0, y0, x1, y1), (dx, dy) = GAUGE_BOX[side], off
+    p = 20   # ずらした枠が画面の外に出てもよいように、端を延ばしておく
+    return cv2.copyMakeBorder(g, p, p, p, p, cv2.BORDER_REPLICATE)[y0 + dy + p:y1 + dy + p, x0 + dx + p:x1 + dx + p]
+
+
+def gauge_scores(g, off=((0, 0), (0, 0))):
     """[1P, 2P] のゲージ（または「SUPER」の文字）がある側に正、ない側に負の値。
-    枠の色は映像の取り込み方で変わり、白い床は枠の線と紛らわしいので、確認済みの試合から学習した輪郭の形で見分ける"""
+    枠の色は映像の取り込み方で変わり、白い床は枠の線と紛らわしいので、確認済みの試合から学習した輪郭の形で見分ける。
+    off は gauge_offset で測った、その動画でのゲージの位置のずれ [1P, 2P]"""
     global _shape
     if _shape is None:
         z = np.load(game.TPL / "gauge_shape.npz")
         _shape = z["w"], float(z["r"])
-    return [float(gauge_feat(game.crop(g, GAUGE_BOX[s]), s) @ _shape[0] - _shape[1]) for s in (1, 2)]
+    return [float(gauge_feat(_gauge_crop(g, s, off[s - 1]), s) @ _shape[0] - _shape[1]) for s in (1, 2)]
+
+
+def gauge_offset(screens):
+    """動画ごとのゲージの位置のずれ [(横, 縦), (横, 縦)]（1P, 2P）。画面の切り出し位置は動画ごとに数画素ずれ、
+    そのままでは普通のキャラをS版と間違える。ほとんどの試合はX版なので、判定値の平均が一番高くなる位置を採る"""
+    def mean(d):
+        return np.mean([gauge_scores(g, (d, d)) for g in screens], axis=0)
+    if not len(screens):
+        return [(0, 0), (0, 0)]
+    t = {(x, y): mean((x, y)) for x in range(-9, 10, 3) for y in range(-15, 13, 3)}
+    out = []
+    for s in (0, 1):
+        bx, by = max(t, key=lambda d: t[d][s])
+        for d in ((x, y) for x in range(bx - 2, bx + 3) for y in range(by - 2, by + 3)):
+            if d not in t:
+                t[d] = mean(d)
+        best = max(t, key=lambda d: t[d][s])
+        out.append(best if t[best][s] > 0 else (0, 0))   # ゲージのある画面が少なく、位置を決められないとき
+    return out
+
+
+def _find_gauge(frames, lay):
+    """動画全体から対戦中の画面を等間隔に選び、ゲージの位置のずれを測る"""
+    def one(f):
+        im = imread(str(f))
+        g = game.normalize(im, lay["game_rect"])
+        return g if game.features(g)["ko"] > KO_MIN and overlay.marker_score(im, lay) >= lay["marker_min"] else None
+    with ThreadPoolExecutor(4) as ex:
+        gs = [g for g in ex.map(one, frames[::max(1, len(frames) // (GAUGE_SAMPLES * 3))]) if g is not None]
+    return gauge_offset(gs[::max(1, len(gs) // GAUGE_SAMPLES)])
 
 
 def vs_score(g):
@@ -74,8 +112,9 @@ def scan(frames, lay, cache, rescan=False):
     cache = Path(cache)
     if cache.exists() and not rescan:
         z = np.load(cache, allow_pickle=True)
-        if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames) and "shape1" in z.files:
+        if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames) and "gauge_off" in z.files:
             return {k: z[k] for k in z.files}
+    off = _find_gauge(frames, lay)
     head = imread(str(overlay.LAYOUT_DIR / lay["heading"]["image"]))
 
     def one(f):
@@ -83,12 +122,12 @@ def scan(frames, lay, cache, rescan=False):
         g = game.normalize(im, lay["game_rect"])
         ft = game.features(g)
         hd = float(cv2.matchTemplate(overlay.px(im, lay["heading"]["rect"]), head, cv2.TM_CCOEFF_NORMED).max())
-        v = [overlay.marker_score(im, lay), ft["ko"], *star_scores(g), vs_score(g), hd, *gauge_scores(g)]
+        v = [overlay.marker_score(im, lay), ft["ko"], *star_scores(g), vs_score(g), hd, *gauge_scores(g, off)]
         return v, (ft["por1"], ft["por2"]), (overlay.name_crop(im, lay, 1), overlay.name_crop(im, lay, 2))
     with ThreadPoolExecutor(4) as ex:
         rows = list(ex.map(one, frames))
     out = {k: np.array([r[0][i] for r in rows]) for i, k in enumerate(KEYS)}
-    out.update(layout=lay["name"], por=np.array([r[1] for r in rows]), nb=np.array([r[2] for r in rows]))
+    out.update(layout=lay["name"], gauge_off=np.array(off), por=np.array([r[1] for r in rows]), nb=np.array([r[2] for r in rows]))
     np.savez_compressed(cache, **out)
     return out
 
