@@ -251,21 +251,25 @@ class Reader:
         return self.seen[t, s]
 
     def still(self, t):
-        if self.video:      # 動画があるうちは720pの画面で読む（360pの静止画では2桁の数字がつぶれる）
+        """t 秒の720pの画面。動画も控えもなければ None"""
+        if self.video:
             self.load([t])
-            return imread(str(self.dir / f"{t:05d}.webp"))
-        im = imread(str(self.dir.parent / "f1" / f"{t:05d}.jpg"))
-        return fix_band(cv2.resize(im, (1280, 720), interpolation=cv2.INTER_CUBIC), float(self.F["band"]))
+        f = self.dir / f"{t:05d}.webp"
+        return imread(str(f)) if f.exists() else None
 
     def counts(self, t):
-        """t 秒の両側の数字（変換済みの静止画から）"""
+        """t 秒の両側の数字。360pの静止画では2桁の数字がつぶれて「17」が「1」と読めるので、720pの画面だけで読む"""
         im = self.still(t)
-        return read_count(im, 1), read_count(im, 2)
+        return (None, None) if im is None else (read_count(im, 1), read_count(im, 2))
 
-    def digits(self, t):
-        """t 秒の両側の数字の画像（見た目が変わったかを比べるため、少しぼかす）"""
-        im = cv2.GaussianBlur(self.still(t).max(axis=2), (0, 0), 1.5).astype(int)
-        return [im[y0:y1, x0:x1] for x0, y0, x1, y1 in (DIGIT_BOX[1], DIGIT_BOX[2])]
+    def changed(self, t, u):
+        """t 秒と u 秒で、両側の数字の見た目が変わったか"""
+        pair = [self.still(x) for x in (t, u)]
+        if any(im is None for im in pair):      # どちらも同じ種類の画面で比べる
+            pair = [fix_band(cv2.resize(imread(str(self.dir.parent / "f1" / f"{x:05d}.jpg")), (1280, 720), interpolation=cv2.INTER_CUBIC),
+                             float(self.F["band"])) for x in (t, u)]
+        a, b = [cv2.GaussianBlur(im.max(axis=2), (0, 0), 1.5).astype(int) for im in pair]
+        return [np.abs(a[y0:y1, x0:x1] - b[y0:y1, x0:x1]).max() > 90 for x0, y0, x1, y1 in (DIGIT_BOX[1], DIGIT_BOX[2])]
 
     def text(self, cell):
         """文字の画像を読む。同じ見た目は1回だけ読み、辞書とAIの読みが食い違えば覚えておく"""
@@ -418,14 +422,29 @@ def count_up(R, games):
             if d in ([1, 0], [0, 1]):
                 g["up"] = 1 if d == [1, 0] else 2
                 break
-        if g["up"] is None and not (h and names(h) == names(g)) and g["winner"]:
+        if g["up"] is None and not (h and names(h) == names(g) and None not in h["n"]) and g["winner"]:
             # 数字が読めなくても、決着のあとに勝った側の数字の見た目だけが変わっていれば、増えたとみなす
-            old = R.digits((g["start"] + g["end"]) // 2)
-            for t in range(g["end"] + 5, min(g["end"] + 60, h["start"] if h else 10 ** 9, len(R.F["ko"])), 5):
-                ch = [np.abs(a - b).max() > 90 for a, b in zip(old, R.digits(t))]
+            for t in range(g["end"] + 5, min(g["end"] + 60, h["start"] + 20 if h else 10 ** 9, len(R.F["ko"])), 5):
+                ch = R.changed((g["start"] + g["end"]) // 2, t)
                 if ch[g["winner"] - 1] and not ch[2 - g["winner"]]:
                     g["up"] = g["winner"]
                     break
+    # 数字の更新が遅れて2試合分まとめて増えたとき：同じ数字のまま続いた試合の勝ち数が、増えた数と合えば採る
+    score = lambda g: {g["bar1"]: g["n"][0], g["bar2"]: g["n"][1]} if names(g) and None not in g["n"] else None
+    i = 0
+    while i < len(games):
+        j = i
+        # 数字を読めなかった試合は、同じ並びの中にあるものとして扱う
+        while j + 1 < len(games) and score(games[i]) and (score(games[j + 1]) == score(games[i]) or
+                                                          names(games[j + 1]) == names(games[i]) and not score(games[j + 1])):
+            j += 1
+        run, h = games[i:j + 1], games[j + 1] if j + 1 < len(games) else None
+        if len(run) > 1 and h and score(h) and names(h) == names(run[0]) and all(g["winner"] for g in run):
+            won = [g[f"bar{g['winner']}"] for g in run]
+            if all(score(h)[k] - v == won.count(k) for k, v in score(run[0]).items()):
+                for g in run:
+                    g["up"] = g["winner"]
+        i = j + 1
     i = 0
     while i < len(games):
         j = i
@@ -481,6 +500,20 @@ def fill_unknown(R, main):
                     if nm and not NOT_NAME.fullmatch(nm):
                         m[f"p{s}"] = nm
                         m["unsure"] = [x for x in m["unsure"] if not drop(x)] + [f"{s}Pは表示が更新されていないため、メンバー表の順番から補った"]
+
+
+def last_game(R, p, g):
+    """人数の片方が0の試合が、本編の最後の1試合か（決着と同時に表示が0に変わった）。そうなら人数と勝敗を試合中のものに直す"""
+    if g["n"].count(0) != 1 or None in g["n"] or 0 in p["n"]:
+        return False
+    s = g["n"].index(0)      # 0になった（負けた）側
+    a, t = g["start"] + 40, g["t"][s + 1]
+    if a >= t or not R.changed(a, t)[s] or g["winner"] == s + 1:
+        return False
+    n = R.counts(a)
+    g["n"] = n if None not in n else tuple(1 if k == s else x for k, x in enumerate(g["n"]))
+    g["winner"] = 2 - s
+    return 0 not in g["n"]
 
 
 def extract(F, R):
@@ -543,9 +576,17 @@ def extract(F, R):
         first += 1
     last = first
     for i in range(first, len(games)):
-        if 0 in games[i]["n"] or re.search(r"エキシ|エキジ|exhibi|終了", games[i]["mid"], re.I):
+        if re.search(r"エキシ|エキジ|exhibi|終了", games[i]["mid"], re.I):
+            break
+        if 0 in games[i]["n"]:
+            last = i if i > first and last_game(R, games[i - 1], games[i]) else last
             break
         last = i
+        # 残り1人の側が負けて、次の試合ではその側の四角が消えているなら、ここで決着（人数と名前の表示は残っていることがある）
+        g, h = games[i], games[i + 1] if i + 1 < len(games) else None
+        w = g["winner"]
+        if h and w and g["n"][2 - w] == 1 and g["bx"][2 - w] >= 0 and h["bx"][2 - w] < 0:
+            break
     main, rest = games[first:last + 1], games[last + 1:]
     others = games[:first] + rest
     for k, m in enumerate(main):

@@ -33,7 +33,7 @@ def extract_frames(video, out_dir):
     def part(k):
         a = k * step   # 1秒前から読み、最初の1枚を捨てると、通しで変換したときと同じ場面になる
         vf = "fps=1," + ("select=gte(n\\,1)," if a else "") + "scale=640:360"
-        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-threads", "4", "-ss", str(max(0, a - 1)), "-i", str(video), "-vf", vf,
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-threads", "2", "-ss", str(max(0, a - 1)), "-i", str(video), "-vf", vf,
                         "-fps_mode", "passthrough", *(["-frames:v", str(step)] if k < n - 1 else []), "-q:v", "4",
                         "-start_number", str(a), str(out_dir / "%05d.jpg")], check=True)
     with ThreadPoolExecutor(n) as ex:
