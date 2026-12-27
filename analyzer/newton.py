@@ -348,8 +348,8 @@ def name_at(R, t, s):
     if raw and nm and not PLACEHOLDER.match(nm) and not PLACEHOLDER.match(raw.strip()):
         return nm, "bar"
     nm = clean(R.boxed(t, s))
-    # 名前のない「WildCard」だけの行は、だれか分からない
-    if nm and not re.fullmatch(r"wild\s*card|ワイルドカード|WC|\d{1,2}", nm, re.I):
+    # 名前のない「WildCard」だけの行は、だれか分からない。01〜49は名簿を入れる前の番号（「89」という選手はいる）
+    if nm and not re.fullmatch(r"wild\s*card|ワイルドカード|WC|[0-4]?\d", nm, re.I):
         return nm, "box"
     return None, ""
 
@@ -385,8 +385,10 @@ def extract(F, R):
     R.save()
     # 本編 = 残り人数が両側1以上で、両側の選手が分かり、待機中の表示でない試合の並び
     live = [bool((not COUNTS or (g["n"][0] and g["n"][1])) and g["p1"] and g["p2"] and
-                 not re.search(r"まもなく|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
-    first = next((i for i, v in enumerate(live) if v), None)
+                 not re.search(r"もなく東西戦|開始します|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
+    # 「まもなく東西戦を開始します」が出ているうちは、名前や人数が出ていても練習試合
+    wait = max((i for i, g in enumerate(games) if re.search(r"もなく東西戦|開始します", g["mid"])), default=-1)
+    first = next((i for i, v in enumerate(live) if v and i > wait), None)
     if first is None:
         return [], games, (None, None)
     top = [max((g["n"][s] for g, v in zip(games, live) if v)) for s in (0, 1)] if COUNTS else [None, None]
