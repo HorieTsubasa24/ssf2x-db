@@ -1,0 +1,58 @@
+{
+ "name": "newton_party",
+ "description": "ゲームニュートン 大忘年会の東西戦（左右にメンバー表、下部に大きな選手名欄。各選手1ライフ）",
+ "match_title": "忘年会|Year end party",
+ "extractor": "newton",
+ "event": {
+  "series": "ニュートン大忘年会",
+  "format": "東西戦",
+  "team1": "1P側",
+  "team2": "2P側"
+ },
+ "markers": [
+  {
+   "rect": [
+    0.4,
+    0.87,
+    0.6,
+    0.945
+   ],
+   "image": "newton_party/mark_title.png"
+  }
+ ],
+ "marker_min": 0.7,
+ "game_rect": [
+  0.16875,
+  0,
+  0.83125,
+  0.8889
+ ],
+ "geometry": {
+  "name1": [
+   222,
+   672,
+   612,
+   716
+  ],
+  "name2": [
+   668,
+   672,
+   1058,
+   716
+  ],
+  "roster1": [
+   6,
+   206
+  ],
+  "roster2": [
+   1072,
+   1274
+  ],
+  "roster_y": [
+   88,
+   638
+  ],
+  "row_fill": true,
+  "counts": false
+ }
+}

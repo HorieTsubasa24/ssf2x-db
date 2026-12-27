@@ -37,12 +37,20 @@ LOCAL = {}   # 手元の動画ファイルを渡されたとき：動画ID → �
 
 def yt_dlp(*args):
     """yt-dlp のコマンド。環境変数 YTDLP_COOKIES に cookies.txt の場所を入れると、ログインした状態で取得する"""
-    ck = os.environ.get("YTDLP_COOKIES")
+    ck = os.environ.get("YTDLP_COOKIES") if "twitch.tv" not in args[-1] else None   # YouTubeのCookieはYouTubeにだけ使う
     login = ["--cookies", ck, "--js-runtimes", "node", "--remote-components", "ejs:github"] if ck else []
     return [sys.executable, "-m", "yt_dlp", "--no-warnings", "--no-playlist", *login, *args]
 
 
+def video_url(vid):
+    """動画のURL。Twitchの動画のIDは「v＋数字」"""
+    return f"https://www.twitch.tv/videos/{vid[1:]}" if re.fullmatch(r"v\d{8,}", vid) else f"https://www.youtube.com/watch?v={vid}"
+
+
 def youtube_id(url):
+    m = re.search(r"twitch\.tv/(?:videos|\w+/v(?:ideo)?)/(\d+)", url)
+    if m:
+        return "v" + m[1]
     m = re.search(r"(?:v=|youtu\.be/|/live/|/shorts/)([\w-]{11})", url) or re.fullmatch(r"([\w-]{11})", url)
     if not m:
         sys.exit(f"YouTubeの動画IDが読み取れません: {url}")
@@ -95,7 +103,7 @@ def fetch_meta(vid):
     path = CACHE_DIR / vid / "meta.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
-        out = subprocess.run(yt_dlp("-j", f"https://www.youtube.com/watch?v={vid}"),
+        out = subprocess.run(yt_dlp("-j", video_url(vid)),
                              capture_output=True, text=True, encoding="utf-8", check=True).stdout
         path.write_text(out, encoding="utf-8")
     d = json.loads(path.read_text(encoding="utf-8"))
@@ -105,6 +113,8 @@ def fetch_meta(vid):
         m = re.search(r"(?<!\d)(20\d\d)0?(0[1-9]|1[0-2])([0-3]\d)(?!\d)", d["title"])
     if m:
         held = f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"
+    elif d.get("extractor_key") == "TwitchVod" and d.get("timestamp"):
+        held = datetime.fromtimestamp(d["timestamp"]).strftime("%Y-%m-%d")
     elif d.get("release_timestamp"):
         held = datetime.fromtimestamp(d["release_timestamp"]).strftime("%Y-%m-%d")
     else:
@@ -120,8 +130,8 @@ def download(vid):
         return found[0]
     VIDEO_DIR.mkdir(exist_ok=True)
     # 解析には720p・音声なしで十分
-    subprocess.run(yt_dlp("-f", "136/bv*[height<=720][ext=mp4]/bv*[height<=720]",
-                    "-o", str(VIDEO_DIR / "%(id)s.%(ext)s"), f"https://www.youtube.com/watch?v={vid}"), check=True)
+    subprocess.run(yt_dlp("-f", "136/bv*[height<=720][ext=mp4]/bv*[height<=720]/b[height<=720]",
+                    "-o", str(VIDEO_DIR / "%(id)s.%(ext)s"), video_url(vid)), check=True)
     return download(vid)
 
 
@@ -166,6 +176,7 @@ def extract_newton(vid, frames, lay, rescan):
     """レイアウト設定が "extractor": "newton" の大会（ゲームニュートン 木曜東西戦）の試合の抽出"""
     from analyzer import newton
     d = CACHE_DIR / vid
+    newton.configure(lay)
     F = newton.scan(frames, lay, d / "scan.npz", rescan=rescan)
     print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
     R = newton.Reader(vid, next(iter(VIDEO_DIR.glob(f"{vid}.mp4")), None), F, lay, d)

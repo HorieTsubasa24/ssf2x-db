@@ -26,13 +26,25 @@ MID_BOX = (700, 674, 985, 716)
 DIGIT_BOX = {1: (590, 672, 700, 718), 2: (970, 672, 1075, 718)}
 ROSTER_X = {1: (4, 174), 2: (180, 348)}
 ROSTER_Y = (208, 668)
-PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|野試合.*|.*勝利|.*配信中)$", re.I)
+PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*(\d+\s*[-－]\s*\d+)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|野試合.*|.*勝利|.*配信中)$", re.I)
 PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*WC(?=\S)", re.I)
 LIFE = re.compile(r"[\s　]*([●○◯◎⚫⚪•・*＊※✱]+|[①②③④⑤⑥⑦⑧⑨]+|[xX×][23])[\s　]*$")
 SAME = 0.93   # 文字の画像の一致度がこれ以上なら、同じ文字とみなす
 LATE = 20     # 決着の前この秒数以内に変わった表示は、次の試合の選手とみなす
+ROW_FILL = False   # True なら、四角ではなく黄色で塗られた行を今の選手とみなす
+COUNTS = True      # 残り人数の表示があるか
 KEYS = ("ko", "sel", "s11", "s12", "s21", "s22")
 _dig = None
+
+
+def configure(lay):
+    """画面の作りが違う大会（忘年会など）は、レイアウト設定の "geometry" で位置（1280x720）と読み方を差し替える"""
+    global NAME_BOX, ROSTER_X, ROSTER_Y, ROW_FILL, COUNTS
+    g = lay.get("geometry")
+    if g:
+        NAME_BOX = {1: g["name1"], 2: g["name2"]}
+        ROSTER_X, ROSTER_Y = {1: g["roster1"], 2: g["roster2"]}, g["roster_y"]
+        ROW_FILL, COUNTS = g["row_fill"], g["counts"]
 
 
 def clean(name):
@@ -73,6 +85,9 @@ def box_row(im, side):
     (x0, x1), (y0, y1) = ROSTER_X[side], ROSTER_Y
     c = im[int(y0 * k):int(y1 * k), int(x0 * k):int(x1 * k)].astype(int)
     b, g, r = c[..., 0], c[..., 1], c[..., 2]
+    if ROW_FILL:
+        ys = np.flatnonzero(((r > 150) & (g > 140) & (b < 110)).mean(axis=1) > 0.4)
+        return (int(ys[0] / k + y0), int((ys[-1] + 1) / k + y0)) if len(ys) and (ys[-1] - ys[0]) / k <= 30 else (-1, -1)
     m = (r > 130) & (b > 130) & (np.minimum(r, b) - g > 50) if side == 1 else (r > 130) & (g > 130) & (np.minimum(r, g) - b > 70)
     ys = np.flatnonzero(m.mean(axis=1) > 0.85)
     if not len(ys) or not 7 <= (ys[-1] - ys[0]) / k <= 45:
@@ -213,7 +228,7 @@ class Reader:
                 if im.shape[1] != 1280:
                     im = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA)
                 im = fix_band(im, float(self.F["band"]))
-                im[:670, 352:] = 0   # ゲーム画面は要らないので消して小さくする
+                im[:640, ROSTER_X[1][1] + 8 if ROW_FILL else 352:ROSTER_X[2][0] - 8 if ROW_FILL else 1280] = 0   # ゲーム画面は要らないので消して小さくする
                 imwrite(str(f), im)
         with ThreadPoolExecutor(6) as ex:
             list(ex.map(one, sorted(set(times))))
@@ -304,6 +319,14 @@ def fix_names(main, known):
     from collections import Counter
     from difflib import SequenceMatcher
     seen, fixed = {}, {}
+    # 大文字・小文字、全角・半角、空白だけの違いは、登録済みの表記にそろえる（tani → Tani）
+    key = lambda x: "".join(unicodedata.normalize("NFKC", x).casefold().split())
+    same = {key(k): k for k in known}
+    for m in main:
+        for s in (1, 2):
+            n = m[f"p{s}"]
+            if n not in known and key(n) in same:
+                m[f"p{s}"] = fixed[n] = same[key(n)]
     for m in main:
         for s in (1, 2):
             seen.setdefault((s, m[f"c{s}"]), Counter())[m[f"p{s}"]] += 1
@@ -351,9 +374,9 @@ def extract(F, R):
     R.load([x for g in games for x in g["t"].values()])
     over = False
     for g in games:
-        g["n"] = tuple(read_count(R.panel(g["t"][s], s), s) for s in (1, 2))
+        g["n"] = tuple(read_count(R.panel(g["t"][s], s), s) for s in (1, 2)) if COUNTS else (None, None)
         g["bx"] = tuple(int(F["box"][g["t"][s], s - 1, 0]) for s in (1, 2))
-        g["mid"] = R.mid(g["t"][1])
+        g["mid"] = R.mid(g["t"][1]) if COUNTS else ""
         # 決着後の野試合は名前が出ないので読まない（エキシビションは名前が出る）
         skip = over and re.search("野試合|終了|casual", g["mid"], re.I)
         for s in (1, 2):
@@ -361,12 +384,12 @@ def extract(F, R):
         over = over or (0 in g["n"] and None not in g["n"] and g["n"] != (0, 0))
     R.save()
     # 本編 = 残り人数が両側1以上で、両側の選手が分かり、待機中の表示でない試合の並び
-    live = [bool(g["n"][0] and g["n"][1] and g["p1"] and g["p2"] and
+    live = [bool((not COUNTS or (g["n"][0] and g["n"][1])) and g["p1"] and g["p2"] and
                  not re.search(r"まもなく|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
     first = next((i for i, v in enumerate(live) if v), None)
     if first is None:
         return [], games, (None, None)
-    top = [max((g["n"][s] for g, v in zip(games, live) if v)) for s in (0, 1)]
+    top = [max((g["n"][s] for g, v in zip(games, live) if v)) for s in (0, 1)] if COUNTS else [None, None]
     # 本編の前に名前と人数だけ先に出ていた練習試合：次の試合でも名前と人数が両側とも同じなら数えない
     while first + 1 < len(games) and live[first + 1] and \
             all(games[first][k] == games[first + 1][k] for k in ("p1", "p2", "n", "bx")):

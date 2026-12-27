@@ -50,8 +50,11 @@ const chLink = (k) => (k ? `<a class="cl" href="${href({ view: "matchup", a: k }
 const evLink = (e) => `<a class="pl" href="${href({ view: "matches", eid: e.id })}">${esc(e.name)}</a>`;
 const recCells = (r) => `<td class="r">${r.n}</td><td class="r">${r.w}</td><td class="r">${r.l}</td><td class="r">${pct(r.w, r.l)}</td>`;
 // 手元の動画ファイルから登録した動画（IDが file- で始まる）はYouTubeのIDが無いので、リンクにしない
+const isTwitch = (id) => /^v\d{8,}$/.test(id);   // Twitchの動画のIDは「v＋数字」
+const videoUrl = (id, t) => isTwitch(id) ? `https://www.twitch.tv/videos/${id.slice(1)}${t == null ? "" : `?t=${t}s`}`
+  : `https://www.youtube.com/watch?v=${encodeURIComponent(id)}${t == null ? "" : `&t=${t}s`}`;
 const ytLink = (id, label, t) => id.startsWith("file-") ? `<span class="ts">${label}</span>`
-  : `<a class="ts" href="https://www.youtube.com/watch?v=${encodeURIComponent(id)}${t == null ? "" : `&t=${t}s`}" target="_blank" rel="noopener">${label}</a>`;
+  : `<a class="ts" href="${videoUrl(id, t)}" target="_blank" rel="noopener">${label}</a>`;
 const empty = (cols, msg = "該当するデータはありません") => `<tr><td colspan="${cols}" class="empty">${msg}</td></tr>`;
 
 function matchRow({ m }) {
@@ -162,7 +165,7 @@ function renderEvents() {
     const vids = D.videos.filter((v) => v.e === e.id);
     return `<tr><td class="ch">${esc(e.held_on || "")}</td><td>${evLink(e)}</td><td class="ch">${esc(e.series || "")}</td>
       <td class="ch">${esc(e.format || "")}</td><td class="r">${ms.length}</td><td class="r">${ppl.size}</td>
-      <td>${vids.map((v, i) => ytLink(v.id, vids.length > 1 ? "Part" + (i + 1) : v.id.startsWith("file-") ? "—" : "YouTube")).join(" ")}</td></tr>`;
+      <td>${vids.map((v, i) => ytLink(v.id, vids.length > 1 ? "Part" + (i + 1) : v.id.startsWith("file-") ? "—" : isTwitch(v.id) ? "Twitch" : "YouTube")).join(" ")}</td></tr>`;
   });
   $("#event-rows").innerHTML = rows.join("") || empty(7, "該当するイベントはありません");
 }
