@@ -181,7 +181,7 @@ def extract_newton(vid, frames, lay, rescan):
     print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
     R = newton.Reader(vid, next(iter(VIDEO_DIR.glob(f"{vid}.mp4")), None), F, lay, d)
     main_games, rest, top = newton.extract(F, R)
-    ex = newton.exhibitions(F, rest)
+    ex = newton.exhibitions(F, rest, main_games)
     if not main_games and not ex:
         sys.exit("本編の試合が見つかりませんでした")
     con = connect()

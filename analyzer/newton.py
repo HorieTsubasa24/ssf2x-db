@@ -27,7 +27,7 @@ DIGIT_BOX = {1: (590, 672, 700, 718), 2: (970, 672, 1075, 718)}
 ROSTER_X = {1: (4, 174), 2: (180, 348)}
 ROSTER_Y = (208, 668)
 PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*(\d+\s*[-－]\s*\d+)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|野試合.*|.*勝利|.*配信中)$", re.I)
-PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*WC(?=\S)", re.I)
+PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*(WC|wild\s*card|ワイルドカード)(?=[^\s:：;])", re.I)
 LIFE = re.compile(r"[\s　]*([●○◯◎⚫⚪•・*＊※✱]+|[①②③④⑤⑥⑦⑧⑨]+|[xX×][23])[\s　]*$")
 NOT_NAME = re.compile(r"wild\s*card|ワイルドカード|WC|[0-4]?\d", re.I)
 SAME = 0.93   # 文字の画像の一致度がこれ以上なら、同じ文字とみなす
@@ -54,11 +54,12 @@ def clean(name):
         return None
     # 半角カナは全角にそろえる（ｺﾊﾞﾙﾄ → コバルト）
     name = re.sub(r"[｡-ﾟ]+", lambda m: unicodedata.normalize("NFKC", m[0]), name).strip()
+    name = re.sub(r"(?<=[ぁ-んァ-ヶー])[－―‐–—-](?=[ぁ-んァ-ヶー●*＊]|$)", "ー", name)      # 長音を横線と読んだもの
     old = None
     while old != name:
         old = name
         name = PREFIX.sub("", LIFE.sub("", name)).strip()
-    return name or None
+    return re.sub(r"\s*[:：;]$", "", name) or None
 
 
 def band(frames):
@@ -367,7 +368,7 @@ def name_at(R, t, s):
     """(選手名 or None, どこから読んだか)"""
     raw = R.bar(t, s)
     nm = clean(raw)
-    if raw and nm and not PLACEHOLDER.match(nm) and not PLACEHOLDER.match(raw.strip()):
+    if raw and nm and nm.upper() != "WC" and not PLACEHOLDER.match(nm) and not PLACEHOLDER.match(raw.strip()):
         return nm, "bar"
     nm = clean(R.boxed(t, s))
     # 名前のない「WildCard」だけの行は、だれか分からない。01〜49は名簿を入れる前の番号（「89」という選手はいる）
@@ -456,16 +457,24 @@ def count_up(R, games):
         i = j + 1
 
 
-def exhibitions(F, games):
+def exhibitions(F, games, main=()):
     """本編のほかの試合から、だれの対戦か分かるエキシビションを選ぶ。前の名前が出たままの野試合は選ばない"""
     out = []
+    team = {s: {m[f"p{s}"] for m in main} - {"Unknown"} for s in (1, 2)}
+    last = {main[-1]["p1"], main[-1]["p2"]} if main else None
     for g in games:
+        # 「エキシビション」と出していなくても、本編のあとに同じチームどうしの名前へ入れ替えてあれば、エキシビション
+        pair = {g.get("bar1"), g.get("bar2")}
+        mates = bool(main and g["start"] > main[-1]["start"] and len(pair) == 2 and None not in pair and pair != last and
+                     any(pair <= team[s] for s in (1, 2)) and not re.search("野試合|終了|casual", g["mid"], re.I))
+        if main and g["start"] > main[-1]["start"] and None not in pair:
+            last = pair
         if not g.get("bar1") or not g.get("bar2"):
             continue
         up = g["up"] if g["set"] else None
         if up:
             w = up
-        elif g["winner"] and (re.search(r"エキシ|エキジ|exhibi", g["mid"], re.I) or g["set"] and None in g["n"]):
+        elif g["winner"] and (re.search(r"エキシ|エキジ|exhibi", g["mid"], re.I) or g["set"] and None in g["n"] or mates):
             w = g["winner"]
         else:
             continue
