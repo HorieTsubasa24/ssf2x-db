@@ -564,6 +564,12 @@ def extract(F, R):
     # 本編 = 残り人数が両側1以上で、両側の選手が分かり、待機中の表示でない試合の並び
     live = [bool((not COUNTS or (g["n"][0] and g["n"][1])) and g["p1"] and g["p2"] and not g["set"] and
                  not re.search(r"もなく東西戦|開始します|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
+    # 「野試合」と出ているうちは本編ではない。ただし、負けた側の人数が減っていれば、表示の消し忘れ
+    for k, g in enumerate(games):
+        if "野試合" in g["mid"]:
+            h, w = games[k + 1] if k + 1 < len(games) else None, g["winner"]
+            live[k] = bool(live[k] and h and w and None not in h["n"] and
+                           g["n"][w - 1] == h["n"][w - 1] and g["n"][2 - w] > h["n"][2 - w])
     # 「まもなく東西戦を開始します」が出ているうちは、名前や人数が出ていても練習試合
     wait = max((i for i, g in enumerate(games) if re.search(r"もなく東西戦|開始します", g["mid"])), default=-1)
     first = next((i for i, v in enumerate(live) if v and i > wait), None)
@@ -619,6 +625,9 @@ def extract(F, R):
                     m["unsure"].append(f"{s}Pは前の試合で負けたのに表示が更新されていない")
                 elif prev["winner"] != s and same and not moved and lives(R, prev, s) == lives(R, m, s):
                     m["unsure"].append(f"{s}Pは前の試合で負けたのに選手名が変わっていない")
+                if prev["winner"] == s and not same and prev[f"c{s}"] == m[f"c{s}"] and s not in prev["stale"] and \
+                        prev[f"p{s}"] != "Unknown" and same_view(F, min(m["start"] + 20, m["end"]), prev["t"][s], s):
+                    m[f"p{s}"], same = prev[f"p{s}"], True      # 勝ち残った選手の試合中に、表示だけ早く次の選手へ変わった
                 if prev["winner"] == s and not same and "Unknown" not in (m[f"p{s}"], prev[f"p{s}"]):
                     m["unsure"].append(f"{s}Pは前の試合で勝ったのに選手名が変わっている")
     fill_unknown(R, main)
