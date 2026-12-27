@@ -8,7 +8,7 @@ const pct = (w, l) => (w + l ? (100 * w / (w + l)).toFixed(1) + "%" : "-");
 const norm = (s) => String(s ?? "").normalize("NFKC").toLowerCase().trim();
 const href = (o) => "#" + new URLSearchParams(Object.entries(o).filter(([, v]) => v !== "" && v != null)).toString();
 
-let D, P = {}, C = {}, E = {}, V = {}, byName = {};
+let D, P = {}, C = {}, E = {}, V = {}, A = {}, byName = {}, byAlias = {};
 
 // キャラは「キャラID:版」のキーで扱う（例: guile:X, guile:S）。S版＝スーパーコンボゲージなしのSキャラ
 // Hyper SF2 の回だけ、ノーマル（N）・ダッシュ（D）・ターボ（T）もある
@@ -45,6 +45,7 @@ function groupBy(list, key) {
 
 // ---- 表示部品 ----
 const plLink = (id) => `<a class="pl" href="${href({ view: "player", name: P[id] })}">${esc(P[id] ?? "?")}</a>`;
+const aka = (a) => (a ? ` <span class="aka">${esc(a)}</span>` : "");  // 別名で出場した試合の、画面に出ていた名前
 const chLink = (k) => (k ? `<a class="cl" href="${href({ view: "matchup", a: k })}">${esc(cname(k))}</a>` : "?");
 const evLink = (e) => `<a class="pl" href="${href({ view: "matches", eid: e.id })}">${esc(e.name)}</a>`;
 const recCells = (r) => `<td class="r">${r.n}</td><td class="r">${r.w}</td><td class="r">${r.l}</td><td class="r">${pct(r.w, r.l)}</td>`;
@@ -59,9 +60,9 @@ function matchRow({ m }) {
     <td class="ch">${esc(e.held_on || "")}</td>
     <td class="vt" title="${esc(e.name)}">${e.id ? evLink(e) : ""}</td>
     <td>${ytLink(m.v, hms(m.t), m.t)}${m.n ? ` <span class="warn" title="要確認：${esc(m.n)}">要確認</span>` : ""}${m.x ? ` <span class="ch">エキシビション</span>` : ""}</td>
-    <td class="r side1 ${r1}">${plLink(m.p1)} <span class="ch">${chLink(ck(m.c1, m.v1))}</span></td>
+    <td class="r side1 ${r1}">${plLink(m.p1)}${aka(m.a1)} <span class="ch">${chLink(ck(m.c1, m.v1))}</span></td>
     <td class="vs">${m.w === 1 ? "○ - ●" : m.w === 2 ? "● - ○" : "vs"}</td>
-    <td class="side2 ${r2}"><span class="ch">${chLink(ck(m.c2, m.v2))}</span> ${plLink(m.p2)}</td>
+    <td class="side2 ${r2}"><span class="ch">${chLink(ck(m.c2, m.v2))}</span> ${plLink(m.p2)}${aka(m.a2)}</td>
     <td class="ch">${m.s1 != null ? m.s1 + " - " + m.s2 : ""}</td></tr>`;
 }
 
@@ -104,8 +105,14 @@ function initPager() {
 // ---- 試合検索 ----
 function eventMatches(e, q) { return !q || norm(e.name).includes(q) || norm(e.series).includes(q); }
 
+// 入力した名前 → 選手IDの一覧。登録名と同じならその選手だけ、違えば別名（大文字小文字・全角半角の違いも）で探す
+function findPlayers(name) {
+  const s = name?.trim();
+  return !s ? [] : byName[s] != null ? [byName[s]] : byAlias[norm(s)] || [];
+}
+
 function searchMatches(f) {
-  const q = norm(f.event), pid = byName[f.player?.trim()], oid = byName[f.opp?.trim()];
+  const q = norm(f.event), pid = findPlayers(f.player), oid = findPlayers(f.opp);
   const wantP = !!f.player?.trim(), wantO = !!f.opp?.trim();
   const hits = [];
   for (const m of D.matches) {
@@ -115,8 +122,8 @@ function searchMatches(f) {
     if (f.unsure && !m.n) continue;
     // 1P・2Pのどちらの視点でも条件を満たせば該当
     const s = sides(m).find((s) =>
-      (!wantP || s.p === pid) && cmatch(f.char, s.c) &&
-      (!wantO || s.op === oid) && cmatch(f.oppchar, s.oc));
+      (!wantP || pid.includes(s.p)) && cmatch(f.char, s.c) &&
+      (!wantO || oid.includes(s.op)) && cmatch(f.oppchar, s.oc));
     if (s) hits.push(s);
   }
   return hits;
@@ -129,9 +136,12 @@ function renderMatches() {
   const parts = [`<b>${hits.length}</b> 試合`];
   if (f.eid && E[f.eid]) parts.push(`<span class="chip">${esc(E[f.eid].held_on || "")} ${esc(E[f.eid].name)}<a href="#" id="clear-eid" title="解除">×</a></span>`);
   // 選手・キャラを指定したときは、その視点の戦績を出す
-  if (f.player?.trim() && byName[f.player.trim()] == null) parts.push(`「${esc(f.player)}」という選手は見つかりません`);
+  const label = (s) => { const n = findPlayers(s).map((p) => P[p]).join("・"); return n && n !== s.trim() ? `${s.trim()}（登録名: ${n}）` : s?.trim(); };
+  if (f.opp?.trim() && !findPlayers(f.opp).length) parts.push(`「${esc(f.opp)}」という選手は見つかりません`);
+  else if (f.opp?.trim() && byName[f.opp.trim()] == null) parts.push(`対戦相手 ${esc(label(f.opp))}`);
+  if (f.player?.trim() && !findPlayers(f.player).length) parts.push(`「${esc(f.player)}」という選手は見つかりません`);
   else if (f.player?.trim() || f.char) {
-    const r = record(hits), who = [f.player?.trim(), f.char && selName(f.char)].filter(Boolean).join(" / ");
+    const r = record(hits), who = [label(f.player), f.char && selName(f.char)].filter(Boolean).join(" / ");
     parts.push(`${esc(who)}：<b>${r.w}</b>勝 <b>${r.l}</b>敗（勝率 ${pct(r.w, r.l)}）`);
   }
   $("#match-summary").innerHTML = parts.join("　");
@@ -166,9 +176,10 @@ function renderPlayers() {
   const rows = [...groupBy(allSides(), (s) => s.p)].map(([p, list]) => ({
     p, name: P[p], ...record(list), ev: new Set(list.map((s) => V[s.m.v]?.e)).size,
     top: [...groupBy(list, (s) => s.c)].map(([c, l]) => [c, l.length]).sort((a, b) => b[1] - a[1]),
-  })).filter((r) => !q || norm(r.name).includes(q));
+    hit: q && !norm(P[p]).includes(q) ? A[p]?.find((a) => norm(a).includes(q)) : null,
+  })).filter((r) => !q || r.hit || norm(r.name).includes(q));
   $("#player-rows").innerHTML = sortRows("players", rows).map((r) => `<tr>
-    <td>${plLink(r.p)}</td>${recCells(r)}<td class="r">${r.ev}</td>
+    <td>${plLink(r.p)}${r.hit ? ` <span class="ch">（別名: ${esc(r.hit)}）</span>` : ""}</td>${recCells(r)}<td class="r">${r.ev}</td>
     <td class="ch">${r.top.slice(0, 4).map(([c, n]) => `<a class="cl" href="${href({ view: "matches", player: r.name, char: c })}">${esc(cname(c))}</a> ${n}`).join("、")}</td></tr>`).join("")
     || empty(7, "該当するプレイヤーはいません");
 }
@@ -294,7 +305,8 @@ function route() {
 async function init() {
   D = await (await fetch("data/db.json", { cache: "no-cache" })).json();
   $("#unsure-box").hidden = !D.matches.some((m) => m.n);  // 要確認の試合があるときだけ絞り込みを出す
-  D.players.forEach((p) => { P[p.id] = p.name; byName[p.name] = p.id; });
+  D.players.forEach((p) => { P[p.id] = p.name; byName[p.name] = p.id; A[p.id] = p.a; });
+  D.players.forEach((p) => { for (const k of new Set([p.name, ...(p.a || [])].map(norm))) (byAlias[k] ||= []).push(p.id); });
   D.characters.forEach((c) => (C[c.id] = c));
   D.events.forEach((e) => (E[e.id] = e));
   D.videos.forEach((v) => (V[v.id] = v));
@@ -305,7 +317,9 @@ async function init() {
   const opts = D.characters.map((c) => `<option value="${c.id}">${esc(c.name_ja + versLabel(c.id))}</option>`
     + (versOf[c.id].length > 1 ? versOf[c.id].map((v) => `<option value="${c.id}:${v}">${esc(v === "X" ? c.name_ja + "（X）" : cname(`${c.id}:${v}`))}</option>`).join("") : "")).join("");
   $$(".char-select").forEach((s) => s.insertAdjacentHTML("beforeend", opts));
-  $("#player-list").innerHTML = D.players.map((p) => `<option value="${esc(p.name)}">`).join("");
+  $("#player-list").innerHTML = D.players.map((p) => `<option value="${esc(p.name)}">`).join("")
+    + [...groupBy(D.players.flatMap((p) => (p.a || []).filter((a) => byName[a] == null).map((a) => [a, p.name])), (x) => x[0])]
+      .map(([a, l]) => `<option value="${esc(a)}" label="${esc(a)} → ${esc(l.map((x) => x[1]).join("・"))}">`).join("");
   const evNames = new Set(D.events.flatMap((e) => [e.name, e.series]).filter(Boolean));
   $("#event-list").innerHTML = [...evNames].map((n) => `<option value="${esc(n)}">`).join("");
 

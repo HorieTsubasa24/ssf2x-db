@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import export
 from analyzer import overlay
-from db import ROOT, add_match, connect, player_id, recompute_scores
+from db import ROOT, add_match, connect, drop_shown, merge_player, player_id, recompute_scores
 
 PORT = 8770
 PAGE = ROOT / "admin" / "index.html"
@@ -101,6 +101,7 @@ def handle(path, body):
         vid = video_of(con, mid)
         if action == "save":
             vals = to_cols(con, body)
+            drop_shown(con, mid, vals)
             sets = ", ".join(f"{k}=?" for k in vals)
             con.execute(f"UPDATE matches SET {sets}, verified=1, note=NULL WHERE id=?", (*vals.values(), mid))
         elif action == "ok":
@@ -129,10 +130,7 @@ def handle(path, body):
         old = con.execute("SELECT id FROM players WHERE name=?", (alias,)).fetchone()
         con.execute("INSERT OR REPLACE INTO player_aliases(alias, player_id) VALUES (?,?)", (alias, new))
         if old and old[0] != new:
-            for col in ("p1_player", "p2_player"):
-                con.execute(f"UPDATE matches SET {col}=? WHERE {col}=?", (new, old[0]))
-            con.execute("UPDATE player_aliases SET player_id=? WHERE player_id=?", (new, old[0]))
-            con.execute("DELETE FROM players WHERE id=?", (old[0],))
+            merge_player(con, alias, old[0], new)
         overlay.confirm_names({official})
     elif action == "lives":
         vid = body["v"]

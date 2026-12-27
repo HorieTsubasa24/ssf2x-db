@@ -15,7 +15,7 @@ def connect():
     # 古いDBに後から足した列
     cols = {r[1] for r in con.execute("PRAGMA table_info(matches)")}
     for col, ddl in (("hidden", "INTEGER NOT NULL DEFAULT 0"), ("note", "TEXT"),
-                     ("exhibition", "INTEGER NOT NULL DEFAULT 0")):
+                     ("exhibition", "INTEGER NOT NULL DEFAULT 0"), ("p1_shown", "TEXT"), ("p2_shown", "TEXT")):
         if col not in cols:
             con.execute(f"ALTER TABLE matches ADD COLUMN {col} {ddl}")
     vcols = {r[1] for r in con.execute("PRAGMA table_info(videos)")}
@@ -39,6 +39,32 @@ def player_id(con, name, char=None, ver=None):
         return row[0]
     con.execute("INSERT OR IGNORE INTO players(name) VALUES (?)", (name,))
     return con.execute("SELECT id FROM players WHERE name=?", (name,)).fetchone()[0]
+
+
+MISREAD = {"2回覧", "グリゲラ"}   # 別名の表にあるが、読み取りの癖で実際の表示ではない名前
+
+
+def shown_name(con, name, pid):
+    """画面の名前が登録名と違えば（別名での出場なら）その名前、同じなら None"""
+    official = con.execute("SELECT name FROM players WHERE id=?", (pid,)).fetchone()[0]
+    return None if name == official or name in MISREAD else name
+
+
+def drop_shown(con, mid, vals):
+    """選手を別の人に直すときは、前の選手の別名も消す（vals は matches の列 → 新しい値）"""
+    for s in (1, 2):
+        new = vals.get(f"p{s}_player")
+        if new is not None and new != con.execute(f"SELECT p{s}_player FROM matches WHERE id=?", (mid,)).fetchone()[0]:
+            vals[f"p{s}_shown"] = None
+
+
+def merge_player(con, alias, old, new):
+    """選手 old の試合を new にまとめる。まとめる前の名前は、その試合に別名として残す"""
+    for s in (1, 2):
+        con.execute(f"UPDATE matches SET p{s}_player=?, p{s}_shown=COALESCE(p{s}_shown, ?) WHERE p{s}_player=?",
+                    (new, shown_name(con, alias, new), old))
+    con.execute("UPDATE player_aliases SET player_id=? WHERE player_id=?", (new, old))
+    con.execute("DELETE FROM players WHERE id=?", (old,))
 
 
 def mark_similar(con, vid, matches):
@@ -94,15 +120,18 @@ def add_match(con, video_id, start_sec, p1, p1_char, p2, p2_char, *, p1_ver=None
               p1_team=None, p2_team=None, winner=None, team1_score=None, team2_score=None, end_sec=None,
               note=None, verified=0, exhibition=0):
     """p1_ver / p2_ver: 'X'（スーパーコンボゲージあり）か 'S'（なし＝Sキャラ）"""
+    id1, id2 = player_id(con, p1, p1_char, p1_ver), player_id(con, p2, p2_char, p2_ver)
     con.execute(
         "INSERT INTO matches(video_id,start_sec,end_sec,p1_player,p1_char,p1_ver,p1_team,p2_player,p2_char,p2_ver,"
-        "p2_team,winner,team1_score,team2_score,note,verified,exhibition) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "p2_team,winner,team1_score,team2_score,note,verified,exhibition,p1_shown,p2_shown) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT(video_id,start_sec) DO UPDATE SET end_sec=excluded.end_sec, p1_player=excluded.p1_player, "
         "p1_char=excluded.p1_char, p1_ver=excluded.p1_ver, p1_team=excluded.p1_team, p2_player=excluded.p2_player, "
         "p2_char=excluded.p2_char, p2_ver=excluded.p2_ver, p2_team=excluded.p2_team, winner=excluded.winner, "
-        "team1_score=excluded.team1_score, team2_score=excluded.team2_score, note=excluded.note, exhibition=excluded.exhibition WHERE verified=0",
-        (video_id, start_sec, end_sec, player_id(con, p1, p1_char, p1_ver), p1_char, p1_ver, p1_team, player_id(con, p2, p2_char, p2_ver), p2_char,
-         p2_ver, p2_team, winner, team1_score, team2_score, note, verified, exhibition),
+        "team1_score=excluded.team1_score, team2_score=excluded.team2_score, note=excluded.note, exhibition=excluded.exhibition, "
+        "p1_shown=excluded.p1_shown, p2_shown=excluded.p2_shown WHERE verified=0",
+        (video_id, start_sec, end_sec, id1, p1_char, p1_ver, p1_team, id2, p2_char,
+         p2_ver, p2_team, winner, team1_score, team2_score, note, verified, exhibition,
+         shown_name(con, p1, id1), shown_name(con, p2, id2)),
     )
 
 

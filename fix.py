@@ -18,7 +18,7 @@
 import sys
 
 import export
-from db import add_match, connect, player_id, recompute_scores
+from db import add_match, connect, drop_shown, merge_player, player_id, recompute_scores
 
 FIELDS = {"p1": "p1_player", "p2": "p2_player", "c1": "p1_char", "c2": "p2_char",
           "v1": "p1_ver", "v2": "p2_ver", "w": "winner"}
@@ -102,6 +102,7 @@ def main():
         mid = int(args[0])
         videos.add(video_of(con, mid))
         vals = parse_fields(con, args[1:])
+        drop_shown(con, mid, vals)
         sets = ", ".join(f"{k}=?" for k in vals)
         con.execute(f"UPDATE matches SET {sets}, verified=1, note=NULL WHERE id=?", (*vals.values(), mid))
     elif cmd in ("hide", "unhide"):
@@ -129,10 +130,7 @@ def main():
         old = con.execute("SELECT id FROM players WHERE name=?", (alias,)).fetchone()
         con.execute("INSERT OR REPLACE INTO player_aliases(alias, player_id) VALUES (?,?)", (alias, new))
         if old and old[0] != new:
-            for col in ("p1_player", "p2_player"):
-                con.execute(f"UPDATE matches SET {col}=? WHERE {col}=?", (new, old[0]))
-            con.execute("UPDATE player_aliases SET player_id=? WHERE player_id=?", (new, old[0]))
-            con.execute("DELETE FROM players WHERE id=?", (old[0],))
+            merge_player(con, alias, old[0], new)
         print(f"「{alias}」を「{official}」にまとめました")
     elif cmd == "rename":
         old, new = args
