@@ -1,0 +1,33 @@
+{
+ "name": "newton_touzai",
+ "description": "ゲームニュートン 木曜東西戦（左にロゴと両側のメンバー表、下部に選手名欄と残り人数）",
+ "match_title": "木曜東西戦|ニュートン",
+ "extractor": "newton",
+ "event": {
+  "series": "木曜東西戦",
+  "format": "東西戦",
+  "team1": "1P側",
+  "team2": "2P側"
+ },
+ "game_rect": [
+  0.2766,
+  0.0014,
+  0.9992,
+  0.9333
+ ],
+ "markers": [
+  {
+   "rect": [
+    0,
+    0,
+    0.27,
+    0.18
+   ],
+   "image": [
+    "newton_touzai/mark_logo.png",
+    "newton_touzai/mark_logo_band.png"
+   ]
+  }
+ ],
+ "marker_min": 0.7
+}

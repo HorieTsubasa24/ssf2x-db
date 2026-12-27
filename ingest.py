@@ -101,6 +101,8 @@ def fetch_meta(vid):
     d = json.loads(path.read_text(encoding="utf-8"))
     # 開催日: タイトル中の日付 > 配信開始時刻 > 投稿日
     m = re.search(r"(20\d\d)[/.\-年](\d{1,2})[/.\-月](\d{1,2})", d["title"])
+    if not m:   # 「20260924」のような区切りのない日付。「202200929」のように0が1つ多い題名もある
+        m = re.search(r"(?<!\d)(20\d\d)0?(0[1-9]|1[0-2])([0-3]\d)(?!\d)", d["title"])
     if m:
         held = f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}"
     elif d.get("release_timestamp"):
@@ -160,6 +162,27 @@ def extract_stars(vid, frames, lay, rescan):
     return matches
 
 
+def extract_newton(vid, frames, lay, rescan):
+    """レイアウト設定が "extractor": "newton" の大会（ゲームニュートン 木曜東西戦）の試合の抽出"""
+    from analyzer import newton
+    d = CACHE_DIR / vid
+    F = newton.scan(frames, lay, d / "scan.npz", rescan=rescan)
+    print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
+    R = newton.Reader(vid, next(iter(VIDEO_DIR.glob(f"{vid}.mp4")), None), F, lay, d)
+    main_games, rest, top = newton.extract(F, R)
+    if not main_games:
+        sys.exit("本編の試合が見つかりませんでした")
+    con = connect()
+    known = {r[0] for r in con.execute("SELECT name FROM players UNION SELECT alias FROM player_aliases")}
+    for a, b in newton.fix_names(main_games, known).items():
+        print(f"      読み違いとみて直した名前: {a} → {b}")
+    print(f"[4/6] 本編の範囲: {fmt(main_games[0]['start'])} 〜 {fmt(main_games[-1]['end'])}（このあとの野試合・エキシビション {len(rest)} 件は登録しない）")
+    # 点検用：試合ごとの残り人数の表示と、登録済みの選手にない名前の画像
+    log = [{k: m[k] for k in ("start", "end", "winner", "n", "t", "p1", "p2", "src1", "src2", "mid")} for m in main_games + rest]
+    (d / "newton.json").write_text(json.dumps({"main": len(main_games), "top": top, "games": log}, ensure_ascii=False, default=int), encoding="utf-8")
+    return main_games, list(top)
+
+
 def fmt(t):
     return f"{int(t) // 3600}:{int(t) // 60 % 60:02d}:{int(t) % 60:02d}"
 
@@ -178,7 +201,7 @@ def main():
     meta = fetch_meta(vid)
     print(f"[1/6] {meta['title']}（{meta['held_on']}、{fmt(meta['duration'])}）")
     # 静止画への変換が済んでいれば、動画が消してあってもダウンロードし直さない
-    done = (CACHE_DIR / vid / "f1" / ".done").exists()
+    done = (CACHE_DIR / vid / "f1" / ".done").exists() or scan.packed(CACHE_DIR / vid / "f1").exists()
     path = None if done else download(vid)
     print(f"[2/6] 動画: {path.name if path else '変換済みの静止画を使います'}")
 
@@ -215,6 +238,10 @@ def main():
             if fit(lay["game_rect_known"]) >= fit(lay["game_rect"]) - 0.03:
                 lay["game_rect"] = lay["game_rect_known"]
             print(f"      使う位置: {'いつもの位置' if lay['game_rect'] is lay['game_rect_known'] else '検出した位置'}")
+    if lay.get("extractor") == "newton":
+        matches, lives = extract_newton(vid, frames, lay, a.rescan)
+        register(a, vid, meta, lay, matches, lives)
+        return
     if lay.get("extractor") == "stars":
         register(a, vid, meta, lay, extract_stars(vid, frames, lay, a.rescan), [None, None])
         return

@@ -17,11 +17,44 @@ def extract_frames(video, out_dir):
     if done.exists():
         return sorted(out_dir.glob("*.jpg"))
     out_dir.mkdir(parents=True, exist_ok=True)
+    pack = packed(out_dir)
+    if pack.exists():   # 圧縮して残した静止画から戻す
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(pack), "-fps_mode", "passthrough", "-q:v", "2",
+                        "-start_number", "0", str(out_dir / "%05d.jpg")], check=True)
+        done.touch()
+        return sorted(out_dir.glob("*.jpg"))
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-hwaccel", "auto", "-i", str(video),
                     "-vf", "fps=1,scale=640:360", "-q:v", "4", "-start_number", "0",
                     str(out_dir / "%05d.jpg")], check=True)
     done.touch()
     return sorted(out_dir.glob("*.jpg"))
+
+
+def packed(out_dir):
+    """圧縮した静止画の置き場所（f1/ に対して f1.mp4）"""
+    return Path(out_dir).with_suffix(".mp4")
+
+
+def pack_frames(out_dir):
+    """登録が終わった動画の静止画を、H.265の動画1本にまとめて約1/10にする。枚数が合うのを確かめてから元の静止画を消す"""
+    out_dir = Path(out_dir)
+    files, out = sorted(out_dir.glob("*.jpg")), packed(out_dir)
+    if not files or not (out_dir / ".done").exists():
+        return
+    src = ["ffmpeg", "-loglevel", "error", "-y", "-framerate", "1", "-start_number", "0", "-i", str(out_dir / "%05d.jpg")]
+    enc = ["-c:v", "hevc_nvenc", "-preset", "p5", "-rc", "constqp", "-qp", "30"]
+    tmp = out.with_suffix(".tmp.mp4")
+    if subprocess.run([*src, *enc, "-pix_fmt", "yuv420p", str(tmp)], capture_output=True).returncode:   # GPUが使えないとき
+        subprocess.run([*src, "-c:v", "libx265", "-crf", "27", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", str(tmp)], check=True)
+    n = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v", "-show_entries", "stream=nb_read_packets",
+                        "-of", "csv=p=0", str(tmp)], capture_output=True, text=True, check=True).stdout.strip().strip(",")
+    if int(n) != len(files):
+        tmp.unlink()
+        raise RuntimeError(f"圧縮した枚数が合いません: {n} / {len(files)}")
+    tmp.replace(out)
+    for f in files:
+        f.unlink()
+    (out_dir / ".done").unlink()
 
 
 def full_frame(video, t):

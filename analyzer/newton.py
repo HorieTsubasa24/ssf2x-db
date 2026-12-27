@@ -1,0 +1,421 @@
+"""木曜東西戦（ゲームニュートン）の解析と試合の抽出
+
+    試合の開始 = キャラ選択画面（合間のCPU戦は、選択画面を通らないので数えない）
+    試合の終了 = どちらかの勝ち星が2つになった秒
+    選手名     = 画面下の選手名欄。「1P TEAM」などで名前が出ない回は、左のメンバー表で四角に囲まれた行
+    本編の範囲 = 画面下の残り人数が両側とも1以上で、選手が決まっている試合。どちらかが0になったら本編は終わり
+
+2020年3月〜2026年9月の全77か月の画面で、ゲーム画面と選手名欄の位置が同じことを確かめてある。
+左に黒い帯がある回（2021/03/18）は、帯を除いて引き伸ばすと同じ位置になる（fix_band）。
+"""
+import re
+import subprocess
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from . import game, overlay, stars
+from .util import imread, imwrite
+
+SEL_MIN = 0.65
+NAME_BOX = {1: (352, 674, 632, 716), 2: (1034, 674, 1280, 716)}   # 以下は1280x720での位置
+MID_BOX = (700, 674, 985, 716)
+DIGIT_BOX = {1: (590, 672, 700, 718), 2: (970, 672, 1075, 718)}
+ROSTER_X = {1: (4, 174), 2: (180, 348)}
+ROSTER_Y = (208, 668)
+PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|野試合.*|.*勝利|.*配信中)$", re.I)
+PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*WC(?=\S)", re.I)
+LIFE = re.compile(r"[\s　]*([●○◯◎⚫⚪•・*＊※✱]+|[①②③④⑤⑥⑦⑧⑨]+|[xX×][23])[\s　]*$")
+SAME = 0.93   # 文字の画像の一致度がこれ以上なら、同じ文字とみなす
+LATE = 20     # 決着の前この秒数以内に変わった表示は、次の試合の選手とみなす
+KEYS = ("ko", "sel", "s11", "s12", "s21", "s22")
+_dig = None
+
+
+def clean(name):
+    """画面の文字から選手名だけを残す。残りライフ（①・●●・＊＊）と「WildCard:」などの前置きを落とす"""
+    if not name:
+        return None
+    # 半角カナは全角にそろえる（ｺﾊﾞﾙﾄ → コバルト）
+    name = re.sub(r"[｡-ﾟ]+", lambda m: unicodedata.normalize("NFKC", m[0]), name).strip()
+    old = None
+    while old != name:
+        old = name
+        name = PREFIX.sub("", LIFE.sub("", name)).strip()
+    return name or None
+
+
+def band(frames):
+    """左端の黒い帯の幅（画面に対する割合）。帯がなければ0"""
+    pick = frames[len(frames) // 4:len(frames) * 3 // 4:max(1, len(frames) // 40)]
+    w = []
+    for f in pick:
+        im = imread(str(f))
+        dark = im[20:-20].max(axis=(0, 2)) < 40
+        w.append((int(np.argmin(dark)) if not dark.all() else 0) / im.shape[1])
+    m = float(np.median(w))
+    return m if m > 0.02 else 0.0
+
+
+def fix_band(im, b):
+    if not b:
+        return im
+    h, w = im.shape[:2]
+    return cv2.resize(im[:, int(round(b * w)):], (w, h), interpolation=cv2.INTER_CUBIC)
+
+
+def box_row(im, side):
+    """メンバー表の四角（1P=ピンク、2P=黄）の (上端, 下端)。720pの画素。無ければ (-1, -1)"""
+    k = im.shape[1] / 1280
+    (x0, x1), (y0, y1) = ROSTER_X[side], ROSTER_Y
+    c = im[int(y0 * k):int(y1 * k), int(x0 * k):int(x1 * k)].astype(int)
+    b, g, r = c[..., 0], c[..., 1], c[..., 2]
+    m = (r > 130) & (b > 130) & (np.minimum(r, b) - g > 50) if side == 1 else (r > 130) & (g > 130) & (np.minimum(r, g) - b > 70)
+    ys = np.flatnonzero(m.mean(axis=1) > 0.85)
+    if not len(ys) or not 7 <= (ys[-1] - ys[0]) / k <= 45:
+        return -1, -1
+    return int(ys[0] / k + y0), int((ys[-1] + 1) / k + y0)
+
+
+def bar_small(im, side):
+    h, w = im.shape[:2]
+    x0, y0, x1, y1 = NAME_BOX[side]
+    c = im[y0 * h // 720:y1 * h // 720, x0 * w // 1280:x1 * w // 1280]
+    return cv2.resize(cv2.cvtColor(c, cv2.COLOR_BGR2GRAY), (100, 15), interpolation=cv2.INTER_AREA)
+
+
+def read_count(im, side):
+    """残り人数（720pの画面から）。読めなければ None"""
+    global _dig
+    if _dig is None:
+        z = np.load(game.TPL / "newton_digits.npz")
+        t = z["t"].reshape(len(z["t"]), -1)
+        t = t - t.mean(1, keepdims=True)
+        _dig = t / np.linalg.norm(t, axis=1, keepdims=True), z["n"]
+    x0, y0, x1, y1 = DIGIT_BOX[side]
+    c = im[y0:y1, x0:x1].astype(int)
+    b, g, r = c[..., 0], c[..., 1], c[..., 2]
+    m = (g > 110) & (g - b > 60) & (g - r > 15) if side == 1 else (r > 140) & (r - g > 50)
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), 8)
+    out = ""
+    for x, k in sorted((st[k][0], k) for k in range(1, n) if st[k][3] >= 11 and st[k][4] >= 18 and st[k][2] <= 22):
+        _, y, w, h, _ = st[k]
+        d = (lab == k)[y:y + h, x:x + w].astype(np.float32)
+        w = min(20, max(2, round(w * 24 / h)))
+        v = np.zeros((24, 20), np.float32)
+        v[:, (20 - w) // 2:(20 - w) // 2 + w] = cv2.resize(d, (w, 24), interpolation=cv2.INTER_AREA)
+        v = v.ravel() - v.mean()
+        s = _dig[0] @ (v / (np.linalg.norm(v) + 1e-6))
+        if s.max() < 0.7:
+            return None
+        out += str(_dig[1][s.argmax()])
+    return int(out) if 0 < len(out) <= 2 else None
+
+
+def scan(frames, lay, cache, rescan=False):
+    cache = Path(cache)
+    if cache.exists() and not rescan:
+        z = np.load(cache, allow_pickle=True)
+        if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames):
+            return {k: z[k] for k in z.files}
+    b, rect = band(frames), lay["game_rect"]
+
+    def norm(f):
+        im = fix_band(imread(str(f)), b)
+        return im, game.normalize(im, rect)
+
+    def cand(f):
+        g = norm(f)[1]
+        return g if game.features(g)["ko"] > 0.6 else None
+    with ThreadPoolExecutor(6) as ex:
+        gs = [g for g in ex.map(cand, frames[::max(1, len(frames) // 180)]) if g is not None]
+        off = stars.gauge_offset(gs[::max(1, len(gs) // 60)])
+
+        def one(f):
+            im, g = norm(f)
+            ft = game.features(g)
+            return ([ft["ko"], ft["sel"], *stars.star_scores(g)], stars.gauge_scores(g, off), (ft["por1"], ft["por2"]),
+                    [box_row(im, s) for s in (1, 2)], [bar_small(im, s) for s in (1, 2)])
+        rows = list(ex.map(one, frames))
+    out = {k: np.array([r[0][i] for r in rows]) for i, k in enumerate(KEYS)}
+    out.update(layout=lay["name"], band=b, gauge_off=np.array(off), shape=np.array([r[1] for r in rows]),
+               por=np.array([r[2] for r in rows]), box=np.array([r[3] for r in rows]), nb=np.array([r[4] for r in rows]))
+    np.savez_compressed(cache, **out)
+    return out
+
+
+def find_games(F):
+    """[(開始秒, 決着秒, 勝った側 or None)]。キャラ選択画面から始まった対戦だけを返す"""
+    n = len(F["ko"])
+    ko, sel = F["ko"] > stars.KO_MIN, F["sel"] > SEL_MIN
+    two = {s: ko & (F[f"s{s}1"] > stars.STAR_MIN) & (F[f"s{s}2"] > stars.STAR_MIN) for s in (1, 2)}
+    out, start, seen, i = [], None, 0, 0
+    while i < n:
+        if sel[i]:
+            if seen >= 20:
+                out.append((start, i, None))
+            if start is None or seen:
+                start = i
+            seen = 0
+        elif ko[i] and start is not None:
+            w = next((s for s in (1, 2) if two[s][i] and two[s][i:i + 3].sum() >= 2), None)
+            if w and seen:
+                out.append((start, i, w))
+                start, seen = None, 0
+            elif not w:
+                seen += 1
+        i += 1
+    if seen >= 20:
+        out.append((start, n - 1, None))
+    return out
+
+
+class Reader:
+    """720pの画面から名前と残り人数を読む。切り出した画像は cache/<id>/panel に残す"""
+
+    def __init__(self, vid, video, F, lay, cache, ai=True):
+        self.video, self.F, self.lay, self.ai = video, F, lay, ai
+        self.dir = Path(cache) / "panel"
+        self.dir.mkdir(exist_ok=True)
+        self.seen, self.groups = {}, []
+        # 以前の動画で読んだ文字（見た目 → 読み）。同じ見た目ならAIで読み直さない
+        self.book = overlay.LAYOUT_DIR / lay["name"] / "read.npz"
+        if self.book.exists():
+            z = np.load(self.book, allow_pickle=True)
+            self.groups = [{"mask": m, "asp": float(a), "text": str(t) or None} for m, a, t in zip(z["mask"], z["asp"], z["text"])]
+
+    def save(self):
+        """初めて読んだ文字を次の動画のために残す。別の処理が書き足していても消さないよう、今の記録に付け足す"""
+        new = [g for g in self.groups if "cell" in g]
+        if not new:
+            return
+        d = self.book.parent / "read"      # 人が見比べて確かめるための画像（番号は read.npz の並び順）
+        d.mkdir(parents=True, exist_ok=True)
+        z = np.load(self.book, allow_pickle=True) if self.book.exists() else {"mask": [], "asp": [], "text": []}
+        n = len(z["text"])
+        for k, g in enumerate(new):
+            imwrite(str(d / f"{n + k:05d}.png"), g.pop("cell"))
+        np.savez_compressed(self.book, mask=np.array([*z["mask"], *(g["mask"] for g in new)]),
+                            asp=np.array([*z["asp"], *(g["asp"] for g in new)]),
+                            text=np.array([*map(str, z["text"]), *(g["text"] or "" for g in new)]))
+
+    def load(self, times):
+        """必要な秒の画面をまとめて取り出す（左のメンバー表と下の欄だけを残す）"""
+        def one(t):
+            f = self.dir / f"{t:05d}.webp"
+            if not f.exists() and self.video:
+                r = subprocess.run(["ffmpeg", "-loglevel", "error", "-ss", str(t), "-i", str(self.video), "-frames:v", "1",
+                                    "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, check=True)
+                im = cv2.imdecode(np.frombuffer(r.stdout, np.uint8), cv2.IMREAD_COLOR)
+                if im.shape[1] != 1280:
+                    im = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA)
+                im = fix_band(im, float(self.F["band"]))
+                im[:670, 352:] = 0   # ゲーム画面は要らないので消して小さくする
+                imwrite(str(f), im)
+        with ThreadPoolExecutor(6) as ex:
+            list(ex.map(one, sorted(set(times))))
+
+    def panel(self, t, s):
+        """t 秒の画面。動画を消した後で控えがなければ、s 側の名前と四角が同じ、一番近い時刻の控えを使う"""
+        if (t, s) not in self.seen:
+            f = self.dir / f"{t:05d}.webp"
+            if not f.exists():
+                have = sorted((int(p.stem) for p in self.dir.glob("*.webp")), key=lambda u: abs(u - t))
+                u = next((u for u in have if same_view(self.F, t, u, s)), None)
+                f = self.dir / f"{u:05d}.webp" if u is not None else self.dir.parent / "f1" / f"{t:05d}.jpg"
+                if not f.exists():
+                    raise FileNotFoundError(f"{t}秒の画面の控えがありません（動画を取得し直してください）")
+            im = imread(str(f))
+            if im.shape[1] != 1280:   # 360pの静止画で代えるとき
+                im = fix_band(cv2.resize(im, (1280, 720), interpolation=cv2.INTER_CUBIC), float(self.F["band"]))
+            self.seen[t, s] = im
+        return self.seen[t, s]
+
+    def text(self, cell):
+        """文字の画像を読む。同じ見た目は1回だけ読み、辞書とAIの読みが食い違えば覚えておく"""
+        if cell.size == 0:
+            return None
+        big = cv2.resize(cell, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC) if cell.shape[0] < 30 else cell
+        m = overlay.name_mask(big)
+        if m is None:
+            return None
+        ys, xs = np.nonzero(big.min(axis=2) > 150)
+        asp = (np.percentile(xs, 99.5) - np.percentile(xs, .5) + 1) / (np.percentile(ys, 99) - np.percentile(ys, 1) + 1)
+        best = (0, None)
+        for g in self.groups:
+            if abs(g["asp"] / asp - 1) < 0.06:
+                sc = float(cv2.matchTemplate(m, g["mask"], cv2.TM_CCOEFF_NORMED).max())
+                if sc >= SAME and sc > best[0]:
+                    best = sc, g["text"]
+        if best[0]:
+            return best[1]
+        from . import llm
+        raw = llm.read_name(big) if self.ai else None
+        self.groups.append({"mask": m, "asp": asp, "text": raw, "cell": big})
+        return raw
+
+    def bar(self, t, s):
+        x0, y0, x1, y1 = NAME_BOX[s]
+        return self.text(self.panel(t, s)[y0:y1, x0:x1])
+
+    def mid(self, t):
+        x0, y0, x1, y1 = MID_BOX
+        return self.text(self.panel(t, 1)[y0:y1, x0:x1]) or ""
+
+    def boxed(self, t, s):
+        """メンバー表で四角に囲まれた行の文字"""
+        im = self.panel(t, s)
+        a, b = box_row(im, s)
+        if a < 0:
+            return None
+        x0, x1 = ROSTER_X[s]
+        c = im[a + 4:b - 4, x0 + 5:x1 - 5]
+        return self.text(c)
+
+
+def same_view(F, i, j, s):
+    """i 秒と j 秒で、s 側の選手名欄と四角の位置が同じか"""
+    nb, bx = F["nb"], F["box"]
+    return abs(int(bx[i, s - 1, 0]) - int(bx[j, s - 1, 0])) <= 3 and \
+        np.abs(nb[i, s - 1].astype(float) - nb[j, s - 1].astype(float)).mean() < 3
+
+
+def stable(F, a, b, s, lost=None):
+    """その試合の選手が表示されている秒。試合中に直された表示が正しいので、終わりからさかのぼって3秒続いた最後の表示を採る。
+    ただし決着の間際（LATE秒以内）に変わった表示は、次の選手への更新なので、その前の表示を採る。
+    lost は、前の試合で負けた側なら前の試合の秒。前の選手の名前のまま始まっていたなら、間際の変更は遅れた訂正とみなす"""
+    same = lambda i, j: same_view(F, i, j, s)
+    ok = [i for i in range(b, a + 1, -1) if same(i, i - 1) and same(i, i - 2)]
+    if not ok:
+        return b
+    # 名前と四角は数秒ずれて順に変わることがあるので、LATE秒より前の表示と比べる
+    first, old = ok[0], next((i for i in ok if i <= b - LATE), None)
+    if old is None or same(old, first) or (lost is not None and same(old, lost)):
+        return first
+    return old
+
+
+def fix_names(main, known):
+    """登録済みの選手にない名前が、同じ側・同じキャラで出た登録済みの名前とよく似ていれば、読み違いとみてそろえる
+    （「グッチ」を「クチ」と読むなど）。直した内容を返す"""
+    from collections import Counter
+    from difflib import SequenceMatcher
+    seen, fixed = {}, {}
+    for m in main:
+        for s in (1, 2):
+            seen.setdefault((s, m[f"c{s}"]), Counter())[m[f"p{s}"]] += 1
+    for m in main:
+        for s in (1, 2):
+            n = m[f"p{s}"]
+            if n in known or n == "Unknown":
+                continue
+            c = [(SequenceMatcher(None, n, k).ratio(), k) for k in seen[s, m[f"c{s}"]] if k in known]
+            if c and max(c)[0] >= 0.6:
+                m[f"p{s}"] = fixed[n] = max(c)[1]
+    return fixed
+
+
+def name_at(R, t, s):
+    """(選手名 or None, どこから読んだか)"""
+    raw = R.bar(t, s)
+    nm = clean(raw)
+    if raw and nm and not PLACEHOLDER.match(nm) and not PLACEHOLDER.match(raw.strip()):
+        return nm, "bar"
+    nm = clean(R.boxed(t, s))
+    # 名前のない「WildCard」だけの行は、だれか分からない
+    if nm and not re.fullmatch(r"wild\s*card|ワイルドカード|WC|\d{1,2}", nm, re.I):
+        return nm, "box"
+    return None, ""
+
+
+def extract(F, R):
+    """(本編の試合, 本編のあとの試合, 開始人数)"""
+    games = []
+    for a, b, w in find_games(F):
+        p = games[-1] if games else None
+        t = {s: stable(F, a, b, s, p["t"][s] if p and p["winner"] == 3 - s else None) for s in (1, 2)}
+        games.append({"start": a, "end": b, "winner": w, "t": t})
+    # 更新忘れ：負けた側の表示が、次の試合の最後まで前の選手のまま。または決着の間際に、もう次の試合の選手へ変わっていた
+    for k, g in enumerate(games):
+        p, h = games[k - 1] if k else None, games[k + 1] if k + 1 < len(games) else None
+        g["stale"] = set()
+        for s in (1, 2):
+            if p and p["winner"] == 3 - s:
+                t, before = g["t"][s], max(g["start"], g["end"] - LATE)
+                if same_view(F, t, p["t"][s], s) or (t > before and same_view(F, before, p["t"][s], s) and
+                                                     g["winner"] == 3 - s and h and same_view(F, t, h["t"][s], s)):
+                    g["stale"].add(s)
+    R.load([x for g in games for x in g["t"].values()])
+    over = False
+    for g in games:
+        g["n"] = tuple(read_count(R.panel(g["t"][s], s), s) for s in (1, 2))
+        g["bx"] = tuple(int(F["box"][g["t"][s], s - 1, 0]) for s in (1, 2))
+        g["mid"] = R.mid(g["t"][1])
+        # 決着後の野試合は名前が出ないので読まない（エキシビションは名前が出る）
+        skip = over and re.search("野試合|終了|casual", g["mid"], re.I)
+        for s in (1, 2):
+            g[f"p{s}"], g[f"src{s}"] = (None, "") if skip else name_at(R, g["t"][s], s)
+        over = over or (0 in g["n"] and None not in g["n"] and g["n"] != (0, 0))
+    R.save()
+    # 本編 = 残り人数が両側1以上で、両側の選手が分かり、待機中の表示でない試合の並び
+    live = [bool(g["n"][0] and g["n"][1] and g["p1"] and g["p2"] and
+                 not re.search(r"まもなく|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
+    first = next((i for i, v in enumerate(live) if v), None)
+    if first is None:
+        return [], games, (None, None)
+    top = [max((g["n"][s] for g, v in zip(games, live) if v)) for s in (0, 1)]
+    # 本編の前に名前と人数だけ先に出ていた練習試合：次の試合でも名前と人数が両側とも同じなら数えない
+    while first + 1 < len(games) and live[first + 1] and \
+            all(games[first][k] == games[first + 1][k] for k in ("p1", "p2", "n", "bx")):
+        first += 1
+    last = first
+    for i in range(first, len(games)):
+        if 0 in games[i]["n"] or re.search(r"エキシ|エキジ|exhibi|終了", games[i]["mid"], re.I):
+            break
+        last = i
+    main, rest = games[first:last + 1], games[last + 1:]
+    for k, m in enumerate(main):
+        kidx = [i for i in range(m["start"], m["end"] + 1) if F["ko"][i] > stars.KO_MIN]
+        m.update(unsure=[], s1=None, s2=None, exhibition=False)
+        for s in (1, 2):
+            por = np.median(F["por"][kidx[:40], s - 1], axis=0).astype(np.uint8)
+            cid, _ = game.identify_char(por)
+            gs = float(np.median(F["shape"][kidx, s - 1]))
+            m[f"c{s}"], m[f"por{s}"], m[f"gs{s}"] = cid, por, gs
+            m[f"v{s}"] = "X" if cid == "akuma" or gs > 0 else "S"
+            if cid is None:
+                m["unsure"].append(f"{s}Pのキャラ不明")
+        nxt = main[k + 1] if k + 1 < len(main) else (rest[0] if rest else None)
+        fell = None
+        if nxt and None not in m["n"] and None not in nxt["n"]:
+            d = [m["n"][s] - nxt["n"][s] for s in (0, 1)]
+            fell = 1 if d == [1, 0] else 2 if d == [0, 1] else None
+        if m["winner"] is None:
+            if fell:
+                m["winner"] = 3 - fell
+            else:
+                m["unsure"].append("決着の場面が映っていない")
+        elif fell and fell != 3 - m["winner"]:
+            m["unsure"].append("勝敗が残り人数の表示と合わない")
+        m["fell"] = fell
+        prev = main[k - 1] if k else None
+        for s in (1, 2):
+            if m[f"p{s}"] is None:
+                m[f"p{s}"] = "Unknown"
+                m["unsure"].append(f"{s}Pの選手名を読めない")
+            elif prev and prev["winner"]:
+                same = m[f"p{s}"] == prev[f"p{s}"]
+                moved = m["bx"][s - 1] >= 0 and prev["bx"][s - 1] >= 0 and abs(m["bx"][s - 1] - prev["bx"][s - 1]) > 3
+                if s in m["stale"]:
+                    # キャラも同じなら、同じ選手の2つ目のライフかもしれないので名前を残す
+                    if m[f"c{s}"] != prev[f"c{s}"] or not same:
+                        m[f"p{s}"] = "Unknown"
+                    m["unsure"].append(f"{s}Pは前の試合で負けたのに表示が更新されていない")
+                elif prev["winner"] != s and same and not moved:
+                    m["unsure"].append(f"{s}Pは前の試合で負けたのに選手名が変わっていない")
+                if prev["winner"] == s and not same and "Unknown" not in (m[f"p{s}"], prev[f"p{s}"]):
+                    m["unsure"].append(f"{s}Pは前の試合で勝ったのに選手名が変わっている")
+    return main, rest, tuple(top)
