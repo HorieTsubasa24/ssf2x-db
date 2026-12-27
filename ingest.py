@@ -181,17 +181,20 @@ def extract_newton(vid, frames, lay, rescan):
     print(f"[3/6] 画面解析: {len(frames)} 秒分（レイアウト: {lay['name']}）")
     R = newton.Reader(vid, next(iter(VIDEO_DIR.glob(f"{vid}.mp4")), None), F, lay, d)
     main_games, rest, top = newton.extract(F, R)
-    if not main_games:
+    ex = newton.exhibitions(F, rest)
+    if not main_games and not ex:
         sys.exit("本編の試合が見つかりませんでした")
     con = connect()
     known = {r[0] for r in con.execute("SELECT name FROM players UNION SELECT alias FROM player_aliases")}
-    for a, b in newton.fix_names(main_games, known).items():
+    for a, b in newton.fix_names(main_games + ex, known).items():
         print(f"      読み違いとみて直した名前: {a} → {b}")
-    print(f"[4/6] 本編の範囲: {fmt(main_games[0]['start'])} 〜 {fmt(main_games[-1]['end'])}（このあとの野試合・エキシビション {len(rest)} 件は登録しない）")
+    if main_games:
+        print(f"[4/6] 本編の範囲: {fmt(main_games[0]['start'])} 〜 {fmt(main_games[-1]['end'])}")
+    print(f"      エキシビション {len(ex)} 件（ほかの {len(rest) - len(ex)} 件は、だれの対戦か分からない野試合なので登録しない）")
     # 点検用：試合ごとの残り人数の表示と、登録済みの選手にない名前の画像
     log = [{k: m[k] for k in ("start", "end", "winner", "n", "t", "p1", "p2", "src1", "src2", "mid")} for m in main_games + rest]
-    (d / "newton.json").write_text(json.dumps({"main": len(main_games), "top": top, "games": log}, ensure_ascii=False, default=int), encoding="utf-8")
-    return main_games, list(top)
+    (d / "newton.json").write_text(json.dumps({"main": len(main_games), "top": top, "ex": [m["start"] for m in ex], "games": log}, ensure_ascii=False, default=int), encoding="utf-8")
+    return sorted(main_games + ex, key=lambda m: m["start"]), list(top)
 
 
 def fmt(t):

@@ -29,6 +29,7 @@ ROSTER_Y = (208, 668)
 PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*(\d+\s*[-－]\s*\d+)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|野試合.*|.*勝利|.*配信中)$", re.I)
 PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*WC(?=\S)", re.I)
 LIFE = re.compile(r"[\s　]*([●○◯◎⚫⚪•・*＊※✱]+|[①②③④⑤⑥⑦⑧⑨]+|[xX×][23])[\s　]*$")
+NOT_NAME = re.compile(r"wild\s*card|ワイルドカード|WC|[0-4]?\d", re.I)
 SAME = 0.93   # 文字の画像の一致度がこれ以上なら、同じ文字とみなす
 LATE = 20     # 決着の前この秒数以内に変わった表示は、次の試合の選手とみなす
 ROW_FILL = False   # True なら、四角ではなく黄色で塗られた行を今の選手とみなす
@@ -249,6 +250,23 @@ class Reader:
             self.seen[t, s] = im
         return self.seen[t, s]
 
+    def still(self, t):
+        if self.video:      # 動画があるうちは720pの画面で読む（360pの静止画では2桁の数字がつぶれる）
+            self.load([t])
+            return imread(str(self.dir / f"{t:05d}.webp"))
+        im = imread(str(self.dir.parent / "f1" / f"{t:05d}.jpg"))
+        return fix_band(cv2.resize(im, (1280, 720), interpolation=cv2.INTER_CUBIC), float(self.F["band"]))
+
+    def counts(self, t):
+        """t 秒の両側の数字（変換済みの静止画から）"""
+        im = self.still(t)
+        return read_count(im, 1), read_count(im, 2)
+
+    def digits(self, t):
+        """t 秒の両側の数字の画像（見た目が変わったかを比べるため、少しぼかす）"""
+        im = cv2.GaussianBlur(self.still(t).max(axis=2), (0, 0), 1.5).astype(int)
+        return [im[y0:y1, x0:x1] for x0, y0, x1, y1 in (DIGIT_BOX[1], DIGIT_BOX[2])]
+
     def text(self, cell):
         """文字の画像を読む。同じ見た目は1回だけ読み、辞書とAIの読みが食い違えば覚えておく"""
         if cell.size == 0:
@@ -349,13 +367,100 @@ def name_at(R, t, s):
         return nm, "bar"
     nm = clean(R.boxed(t, s))
     # 名前のない「WildCard」だけの行は、だれか分からない。01〜49は名簿を入れる前の番号（「89」という選手はいる）
-    if nm and not re.fullmatch(r"wild\s*card|ワイルドカード|WC|[0-4]?\d", nm, re.I):
+    if nm and not NOT_NAME.fullmatch(nm):
         return nm, "box"
     return None, ""
 
 
+def lives(R, m, s):
+    """メンバー表の名前に付いた残りライフの印（●●など）。同じ選手が続けて出ても、印が減っていれば更新忘れではない"""
+    x = LIFE.search(R.boxed(m["t"][s], s) or "")
+    return x[1] if x else ""
+
+
+def looks(F, m):
+    """その試合のキャラと、スーパーコンボゲージの有無（Sキャラか）"""
+    kidx = [i for i in range(m["start"], m["end"] + 1) if F["ko"][i] > stars.KO_MIN]
+    m.update(unsure=[], s1=None, s2=None, exhibition=False)
+    for s in (1, 2):
+        por = np.median(F["por"][kidx[:40], s - 1], axis=0).astype(np.uint8)
+        cid, _ = game.identify_char(por)
+        gs = float(np.median(F["shape"][kidx, s - 1]))
+        m[f"c{s}"], m[f"por{s}"], m[f"gs{s}"] = cid, por, gs
+        m[f"v{s}"] = "X" if cid == "akuma" or gs > 0 else "S"
+        if cid is None:
+            m["unsure"].append(f"{s}Pのキャラ不明")
+
+
+def count_up(R, games):
+    """10先などの、勝つたびに数字が増える対戦を見つける。g["up"] に数字が増えた側、g["set"] にその並びかどうかを入れる。
+    （東西戦の残り人数は、負けるたびに減る）"""
+    names = lambda g: frozenset((g["bar1"], g["bar2"])) if g.get("bar1") and g.get("bar2") else None
+    for k, g in enumerate(games):
+        g["up"], g["set"] = None, False
+        if names(g) and None in g["n"]:      # 暗転などで読めなければ、試合中のほかの場面で読む
+            c = [x for t in range(g["start"] + 5, g["end"], 10) for x in [R.counts(t)] if None not in x]
+            g["n"] = max(set(c), key=c.count) if c else g["n"]
+        if not names(g) or None in g["n"]:
+            continue
+        h = games[k + 1] if k + 1 < len(games) else None
+        now = {g["bar1"]: g["n"][0], g["bar2"]: g["n"][1]}
+        if h and names(h) == names(g) and None not in h["n"]:      # 席を入れ替えることがあるので、名前ごとに比べる
+            nexts = [{h["bar1"]: h["n"][0], h["bar2"]: h["n"][1]}]
+        else:                                                      # 最後の1試合は、決着のあとの画面の数字と比べる
+            nexts = []
+            for t in range(g["end"] + 5, min(g["end"] + 90, h["start"] + 20 if h else 10 ** 9, len(R.F["ko"])), 5):
+                c = R.counts(t)
+                if None not in c:
+                    nexts.append({g["bar1"]: c[0], g["bar2"]: c[1]})
+        for n in nexts:
+            d = [n[g[f"bar{s}"]] - now[g[f"bar{s}"]] for s in (1, 2)]
+            if d in ([1, 0], [0, 1]):
+                g["up"] = 1 if d == [1, 0] else 2
+                break
+        if g["up"] is None and not (h and names(h) == names(g)) and g["winner"]:
+            # 数字が読めなくても、決着のあとに勝った側の数字の見た目だけが変わっていれば、増えたとみなす
+            old = R.digits((g["start"] + g["end"]) // 2)
+            for t in range(g["end"] + 5, min(g["end"] + 60, h["start"] if h else 10 ** 9, len(R.F["ko"])), 5):
+                ch = [np.abs(a - b).max() > 90 for a, b in zip(old, R.digits(t))]
+                if ch[g["winner"] - 1] and not ch[2 - g["winner"]]:
+                    g["up"] = g["winner"]
+                    break
+    i = 0
+    while i < len(games):
+        j = i
+        while j + 1 < len(games) and names(games[i]) and names(games[j + 1]) == names(games[i]):
+            j += 1
+        if sum(g["up"] is not None for g in games[i:j + 1]) >= 2:
+            for g in games[i:j + 1]:
+                g["set"] = True
+        i = j + 1
+
+
+def exhibitions(F, games):
+    """本編のほかの試合から、だれの対戦か分かるエキシビションを選ぶ。前の名前が出たままの野試合は選ばない"""
+    out = []
+    for g in games:
+        if not g.get("bar1") or not g.get("bar2"):
+            continue
+        up = g["up"] if g["set"] else None
+        if up:
+            w = up
+        elif g["winner"] and (re.search(r"エキシ|エキジ|exhibi", g["mid"], re.I) or g["set"] and None in g["n"]):
+            w = g["winner"]
+        else:
+            continue
+        looks(F, g)
+        g["exhibition"] = True
+        if up and g["winner"] and g["winner"] != up:
+            g["unsure"].append("勝敗が画面の数字と合わない")
+        g["winner"] = w
+        out.append(g)
+    return out
+
+
 def extract(F, R):
-    """(本編の試合, 本編のあとの試合, 開始人数)"""
+    """(本編の試合, 本編の前後の試合, 開始人数)"""
     games = []
     for a, b, w in find_games(F):
         p = games[-1] if games else None
@@ -373,7 +478,7 @@ def extract(F, R):
                     g["stale"].add(s)
     R.load([x for g in games for x in g["t"].values()])
     over = False
-    for g in games:
+    for k, g in enumerate(games):
         g["n"] = tuple(read_count(R.panel(g["t"][s], s), s) for s in (1, 2)) if COUNTS else (None, None)
         g["bx"] = tuple(int(F["box"][g["t"][s], s - 1, 0]) for s in (1, 2))
         g["mid"] = R.mid(g["t"][1]) if COUNTS else ""
@@ -381,10 +486,26 @@ def extract(F, R):
         skip = over and re.search("野試合|終了|casual", g["mid"], re.I)
         for s in (1, 2):
             g[f"p{s}"], g[f"src{s}"] = (None, "") if skip else name_at(R, g["t"][s], s)
+            g[f"bar{s}"] = g[f"p{s}"] if g[f"src{s}"] == "bar" else None
+            p = games[k - 1] if k else None
+            if p and g[f"bar{s}"] and g[f"bar{s}"] == p.get(f"bar{s}"):
+                # 下の欄が前の選手のままで、メンバー表の四角だけ次の選手へ進んでいるなら、四角のほうが正しい
+                step = g["bx"][s - 1] >= 0 and p["bx"][s - 1] >= 0 and abs(g["bx"][s - 1] - p["bx"][s - 1]) > 3
+                if step and p["winner"] == 3 - s:
+                    nm = clean(R.boxed(g["t"][s], s))
+                    if nm and not NOT_NAME.fullmatch(nm):
+                        g[f"p{s}"], g[f"src{s}"] = nm, "box"
+                elif not step and p[f"src{s}"] == "box":
+                    g[f"p{s}"], g[f"src{s}"] = p[f"p{s}"], "box"
         over = over or (0 in g["n"] and None not in g["n"] and g["n"] != (0, 0))
     R.save()
+    if COUNTS:
+        count_up(R, games)
+    else:
+        for g in games:
+            g.update(up=None, set=False)
     # 本編 = 残り人数が両側1以上で、両側の選手が分かり、待機中の表示でない試合の並び
-    live = [bool((not COUNTS or (g["n"][0] and g["n"][1])) and g["p1"] and g["p2"] and
+    live = [bool((not COUNTS or (g["n"][0] and g["n"][1])) and g["p1"] and g["p2"] and not g["set"] and
                  not re.search(r"もなく東西戦|開始します|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
     # 「まもなく東西戦を開始します」が出ているうちは、名前や人数が出ていても練習試合
     wait = max((i for i, g in enumerate(games) if re.search(r"もなく東西戦|開始します", g["mid"])), default=-1)
@@ -402,17 +523,9 @@ def extract(F, R):
             break
         last = i
     main, rest = games[first:last + 1], games[last + 1:]
+    others = games[:first] + rest
     for k, m in enumerate(main):
-        kidx = [i for i in range(m["start"], m["end"] + 1) if F["ko"][i] > stars.KO_MIN]
-        m.update(unsure=[], s1=None, s2=None, exhibition=False)
-        for s in (1, 2):
-            por = np.median(F["por"][kidx[:40], s - 1], axis=0).astype(np.uint8)
-            cid, _ = game.identify_char(por)
-            gs = float(np.median(F["shape"][kidx, s - 1]))
-            m[f"c{s}"], m[f"por{s}"], m[f"gs{s}"] = cid, por, gs
-            m[f"v{s}"] = "X" if cid == "akuma" or gs > 0 else "S"
-            if cid is None:
-                m["unsure"].append(f"{s}Pのキャラ不明")
+        looks(F, m)
         nxt = main[k + 1] if k + 1 < len(main) else (rest[0] if rest else None)
         fell = None
         if nxt and None not in m["n"] and None not in nxt["n"]:
@@ -439,8 +552,8 @@ def extract(F, R):
                     if m[f"c{s}"] != prev[f"c{s}"] or not same:
                         m[f"p{s}"] = "Unknown"
                     m["unsure"].append(f"{s}Pは前の試合で負けたのに表示が更新されていない")
-                elif prev["winner"] != s and same and not moved:
+                elif prev["winner"] != s and same and not moved and lives(R, prev, s) == lives(R, m, s):
                     m["unsure"].append(f"{s}Pは前の試合で負けたのに選手名が変わっていない")
                 if prev["winner"] == s and not same and "Unknown" not in (m[f"p{s}"], prev[f"p{s}"]):
                     m["unsure"].append(f"{s}Pは前の試合で勝ったのに選手名が変わっている")
-    return main, rest, tuple(top)
+    return main, others, tuple(top)
