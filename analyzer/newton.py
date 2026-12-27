@@ -358,7 +358,7 @@ def fix_names(main, known):
             if n in known or n == "Unknown":
                 continue
             c = [(SequenceMatcher(None, n, k).ratio(), k) for k in seen[s, m[f"c{s}"]] if k in known]
-            if c and max(c)[0] >= 0.6:
+            if c and len(n) >= 4 and max(c)[0] >= 0.8:
                 m[f"p{s}"] = fixed[n] = max(c)[1]
     return fixed
 
@@ -577,6 +577,7 @@ def extract(F, R):
         return [], games, (None, None)
     top = [max((g["n"][s] for g, v in zip(games, live) if v)) for s in (0, 1)] if COUNTS else [None, None]
     # 本編の前に名前と人数だけ先に出ていた練習試合：次の試合でも名前と人数が両側とも同じなら数えない
+    early = first
     while first + 1 < len(games) and live[first + 1] and \
             all(games[first][k] == games[first + 1][k] for k in ("p1", "p2", "n", "bx")):
         first += 1
@@ -593,6 +594,12 @@ def extract(F, R):
         w = g["winner"]
         if h and w and g["n"][2 - w] == 1 and g["bx"][2 - w] >= 0 and h["bx"][2 - w] < 0:
             break
+    # 開始直後は表示の更新が遅れて、練習試合と見分けにくい。最後の試合の人数と計算が合うなら、数えなかった試合も本編に入れる
+    def gap(f):
+        lost = [sum(g["winner"] == 3 - s for g in games[f:last]) for s in (1, 2)]
+        return [top[s] - lost[s] - games[last]["n"][s] for s in (0, 1)]
+    if COUNTS and None not in games[last]["n"] and early < first and any(gap(first)):
+        first = next((f for f in range(first - 1, early - 1, -1) if not any(gap(f))), first)
     main, rest = games[first:last + 1], games[last + 1:]
     others = games[:first] + rest
     for k, m in enumerate(main):
