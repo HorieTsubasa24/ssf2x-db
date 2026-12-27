@@ -22,9 +22,11 @@ STAR_MIN = 0.60
 KO_MIN = 0.6
 VS_MIN = 0.12       # VS画面の紫の地がこの割合を超える（対戦中は0.1未満。古い回は色が薄く0.1〜0.3）
 NAME_DIFF = 3       # 選手名欄の画像の差がこれを超えれば別の表示（実測: 同じ名前は2.1以下、別の名前は3.9以上）
-GAUGE_FRAC = 0.08   # ゲージありの秒がこの割合を超えればX版（実測: S版は0、X版は0.2以上）
-KEYS = ("marker", "ko", "s11", "s12", "s21", "s22", "vs", "head", "gauge1", "gauge2")
+GAUGE_BOX = {1: (2, 250, 86, 286), 2: (300, 250, 384, 286)}  # ゲージの周り（位置のずれを見込んで広めに取る）
+GAUGE_NEAR = 0.3    # ゲージの判別の中央値が0を超えればX版（実測: S版は-0.48以下、X版は0.42以上）。0との差がこれ以内なら目で確かめる
+KEYS = ("marker", "ko", "s11", "s12", "s21", "s22", "vs", "head", "shape1", "shape2")
 _star = None
+_shape = None
 
 
 def star_scores(g):
@@ -42,6 +44,26 @@ def star_scores(g):
     return out
 
 
+def gauge_feat(c, side):
+    """ゲージの周りの輪郭の向き（4画素マスごとに8方向）。2P側は左右を反転して1P側にそろえる"""
+    c = cv2.resize(c[:, ::-1] if side == 2 else c, (84, 36))
+    c = cv2.GaussianBlur(cv2.cvtColor(c, cv2.COLOR_BGR2GRAY).astype(np.float32), (3, 3), 0)
+    x, y = cv2.Sobel(c, cv2.CV_32F, 1, 0), cv2.Sobel(c, cv2.CV_32F, 0, 1)
+    m, t = np.hypot(x, y), ((np.arctan2(y, x) % np.pi) / np.pi * 8).astype(int) % 8
+    h = np.stack([cv2.blur(m * (t == k), (5, 5))[2::4, 2::4] for k in range(8)], -1)
+    return np.sqrt(h / (h.sum(-1, keepdims=True).mean() + 8)).ravel()
+
+
+def gauge_scores(g):
+    """[1P, 2P] のゲージ（または「SUPER」の文字）がある側に正、ない側に負の値。
+    枠の色は映像の取り込み方で変わり、白い床は枠の線と紛らわしいので、確認済みの試合から学習した輪郭の形で見分ける"""
+    global _shape
+    if _shape is None:
+        z = np.load(game.TPL / "gauge_shape.npz")
+        _shape = z["w"], float(z["r"])
+    return [float(gauge_feat(game.crop(g, GAUGE_BOX[s]), s) @ _shape[0] - _shape[1]) for s in (1, 2)]
+
+
 def vs_score(g):
     """VS画面の紫の地の割合（暗転の途中でも色合いで分かる）"""
     h = cv2.cvtColor(g[30:270], cv2.COLOR_BGR2HSV)
@@ -52,7 +74,7 @@ def scan(frames, lay, cache, rescan=False):
     cache = Path(cache)
     if cache.exists() and not rescan:
         z = np.load(cache, allow_pickle=True)
-        if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames):
+        if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames) and "shape1" in z.files:
             return {k: z[k] for k in z.files}
     head = imread(str(overlay.LAYOUT_DIR / lay["heading"]["image"]))
 
@@ -61,7 +83,7 @@ def scan(frames, lay, cache, rescan=False):
         g = game.normalize(im, lay["game_rect"])
         ft = game.features(g)
         hd = float(cv2.matchTemplate(overlay.px(im, lay["heading"]["rect"]), head, cv2.TM_CCOEFF_NORMED).max())
-        v = [overlay.marker_score(im, lay), ft["ko"], *star_scores(g), vs_score(g), hd, ft["gauge1"], ft["gauge2"]]
+        v = [overlay.marker_score(im, lay), ft["ko"], *star_scores(g), vs_score(g), hd, *gauge_scores(g)]
         return v, (ft["por1"], ft["por2"]), (overlay.name_crop(im, lay, 1), overlay.name_crop(im, lay, 2))
     with ThreadPoolExecutor(4) as ex:
         rows = list(ex.map(one, frames))
@@ -126,8 +148,10 @@ def extract(F, lay):
             m[f"c{s}"], m[f"por{s}"] = cid, por
             if cid is None:
                 m["unsure"].append(f"{s}Pのキャラ不明")
-            frac = float(np.mean(F[f"gauge{s}"][kidx] >= game.GAUGE_MIN))
-            m[f"v{s}"] = "X" if (cid == "akuma" or frac > GAUGE_FRAC) else "S"
+            gs = float(np.median(F[f"shape{s}"][kidx]))
+            m[f"v{s}"] = "X" if (cid == "akuma" or gs > 0) else "S"
+            if cid != "akuma" and abs(gs) < GAUGE_NEAR:
+                print(f"      版が微妙: {a}秒 {s}P {cid} {m[f'v{s}']} {gs:.3f}")
         out.append(m)
     # 決着後の画面が一瞬だけ対戦中に見えたもの（数秒で、決着もない）は試合ではない
     out = [m for m in out if m["winner"] or m["end"] - m["start"] >= 5]
