@@ -48,8 +48,8 @@ def parse_fields(con, args):
             v = player_id(con, v)
         elif k in ("c1", "c2") and v not in chars:
             sys.exit(f"知らないキャラIDです: {v}（{' '.join(sorted(chars))}）")
-        elif k in ("v1", "v2") and v not in ("X", "S"):
-            sys.exit("版は X か S です")
+        elif k in ("v1", "v2") and v not in ("X", "S", "N", "D", "T"):
+            sys.exit("版は X・S・N・D・T のどれかです")
         elif k == "w":
             if v not in ("1", "2"):
                 sys.exit("勝った側は 1 か 2 です")
@@ -80,7 +80,7 @@ def cmd_list(con, args):
     for (mid, vid, t, p1, c1, v1, p2, c2, v2, w, s1, s2, ver, hid, note, ex) in con.execute(q + " ORDER BY m.video_id, m.start_sec", params):
         mark = "除外" if hid else ("確認済" if ver else ("要確認" if note else ""))
         score = "エキシビション" if ex else f"残り{s1}-{s2}"
-        cn = lambda c, v: ("S" if v == "S" else "") + (c or "?")
+        cn = lambda c, v: (v if v and v != "X" else "") + (c or "?")
         print(f"{mid:5d}  {vid} {fmt(t)}  {p1}({cn(c1, v1)}) vs {p2}({cn(c2, v2)})  {w}P勝ち  {score}  "
               f"{mark}{'：' + note if note and not ver else ''}")
 

@@ -57,8 +57,8 @@ def to_cols(con, body):
         elif k in ("c1", "c2"):
             v = v or None
         elif k in ("v1", "v2"):
-            if v not in ("X", "S"):
-                raise ValueError("版は X か S です")
+            if v not in ("X", "S", "N", "D", "T"):
+                raise ValueError("版は X・S・N・D・T のどれかです")
         elif k == "w":
             v = int(v)
             if v not in (1, 2):

@@ -11,13 +11,18 @@ const href = (o) => "#" + new URLSearchParams(Object.entries(o).filter(([, v]) =
 let D, P = {}, C = {}, E = {}, V = {}, byName = {};
 
 // キャラは「キャラID:版」のキーで扱う（例: guile:X, guile:S）。S版＝スーパーコンボゲージなしのSキャラ
-const ck = (c, v) => (c ? c + ":" + (v === "S" ? "S" : "X") : null);
+// Hyper SF2 の回だけ、ノーマル（N）・ダッシュ（D）・ターボ（T）もある
+const VERS = ["X", "S", "N", "D", "T"];
+const ck = (c, v) => (c ? c + ":" + (VERS.includes(v) ? v : "X") : null);
 const baseOf = (k) => k?.split(":")[0];
-const cname = (k) => { const [b, v] = (k || "").split(":"); return (v === "S" ? "S" : "") + (C[b]?.name_ja ?? b ?? "?"); };
-const csort = (k) => { const [b, v] = k.split(":"); return (C[b]?.sort ?? 99) * 2 + (v === "S" ? 1 : 0); };
+const cname = (k) => { const [b, v] = (k || "").split(":"); return (v && v !== "X" ? v : "") + (C[b]?.name_ja ?? b ?? "?"); };
+const csort = (k) => { const [b, v] = k.split(":"); return (C[b]?.sort ?? 99) * VERS.length + Math.max(0, VERS.indexOf(v)); };
 // 選択値: "guile"（X・S両方）/ "guile:X" / "guile:S"
 const cmatch = (sel, k) => !sel || k === sel || (!sel.includes(":") && baseOf(k) === sel);
-const selName = (sel) => (sel.includes(":") ? cname(sel) : (C[sel]?.name_ja ?? sel) + (C[sel]?.has_s ? "（X・S）" : ""));
+// そのキャラに実際にある版（init で決める）。1種類だけなら表示しない
+const versOf = {};
+const versLabel = (id) => (versOf[id]?.length > 1 ? `（${versOf[id].join("・")}）` : "");
+const selName = (sel) => (sel.includes(":") ? cname(sel) : (C[sel]?.name_ja ?? sel) + versLabel(sel));
 
 // 1試合を「ある選手の視点」に分解（集計と絞り込みの共通単位）
 function sides(m) {
@@ -294,10 +299,11 @@ async function init() {
   D.events.forEach((e) => (E[e.id] = e));
   D.videos.forEach((v) => (V[v.id] = v));
 
-  // キャラ選択肢: S版があるキャラは「両方 / X / S」の3つ
-  const opts = D.characters.map((c) => c.has_s
-    ? `<option value="${c.id}">${esc(c.name_ja)}（X・S）</option><option value="${c.id}:X">${esc(c.name_ja)}（X）</option><option value="${c.id}:S">S${esc(c.name_ja)}</option>`
-    : `<option value="${c.id}">${esc(c.name_ja)}</option>`).join("");
+  // キャラ選択肢: 版が複数あるキャラは「すべて」と版ごと（N・D・T は試合データにあるときだけ）
+  const used = new Set(D.matches.flatMap((m) => [ck(m.c1, m.v1), ck(m.c2, m.v2)]));
+  D.characters.forEach((c) => (versOf[c.id] = VERS.filter((v) => v === "X" || (v === "S" && c.has_s) || used.has(`${c.id}:${v}`))));
+  const opts = D.characters.map((c) => `<option value="${c.id}">${esc(c.name_ja + versLabel(c.id))}</option>`
+    + (versOf[c.id].length > 1 ? versOf[c.id].map((v) => `<option value="${c.id}:${v}">${esc(v === "X" ? c.name_ja + "（X）" : cname(`${c.id}:${v}`))}</option>`).join("") : "")).join("");
   $$(".char-select").forEach((s) => s.insertAdjacentHTML("beforeend", opts));
   $("#player-list").innerHTML = D.players.map((p) => `<option value="${esc(p.name)}">`).join("");
   const evNames = new Set(D.events.flatMap((e) => [e.name, e.series]).filter(Boolean));

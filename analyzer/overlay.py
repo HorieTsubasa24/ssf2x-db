@@ -16,7 +16,9 @@ def load_layouts():
     out = []
     for p in sorted(LAYOUT_DIR.glob("*.json")):
         lay = json.loads(p.read_text(encoding="utf-8"))
-        lay["_markers"] = [(m["rect"], imread(str(LAYOUT_DIR / m["image"]))) for m in lay["markers"]]
+        # image は一覧でもよい（ロゴが回によって違う場合）。どれか1つに合えばよい
+        lay["_markers"] = [(m["rect"], [imread(str(LAYOUT_DIR / i)) for i in
+                                        ([m["image"]] if isinstance(m["image"], str) else m["image"])]) for m in lay["markers"]]
         out.append(lay)
     return out
 
@@ -30,8 +32,8 @@ def px(frame, rect):
 def marker_score(frame, lay):
     """本編の目印（例: 東・西のマーク）との一致度。複数ある場合は最小値"""
     s = []
-    for rect, tpl in lay["_markers"]:
-        s.append(float(cv2.matchTemplate(px(frame, rect), tpl, cv2.TM_CCOEFF_NORMED).max()))
+    for rect, tpls in lay["_markers"]:
+        s.append(max(float(cv2.matchTemplate(px(frame, rect), t, cv2.TM_CCOEFF_NORMED).max()) for t in tpls))
     return min(s)
 
 

@@ -18,7 +18,7 @@
     0.1187,
     0.2722
    ],
-   "image": "versus_touzai/mark_left.png"
+   "image": ["versus_touzai/mark_left.png", "versus_touzai/mark_left_hyper.png"]
   },
   {
    "rect": [
@@ -27,7 +27,7 @@
     0.9938,
     0.2722
    ],
-   "image": "versus_touzai/mark_right.png"
+   "image": ["versus_touzai/mark_right.png", "versus_touzai/mark_right_hyper.png"]
   }
  ],
  "marker_min": 0.6,

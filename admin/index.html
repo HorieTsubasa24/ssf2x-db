@@ -128,7 +128,7 @@ async function api(path, body) {
 function charOptions(sel) {
   return `<option value="">?</option>` + D.characters.map((c) => `<option value="${c.id}"${c.id === sel ? " selected" : ""}>${esc(c.name_ja)}</option>`).join("");
 }
-const verOptions = (v) => ["X", "S"].map((x) => `<option${x === v ? " selected" : ""}>${x}</option>`).join("");
+const verOptions = (v) => ["X", "S", "N", "D", "T"].map((x) => `<option${x === v ? " selected" : ""}>${x}</option>`).join("");
 
 function render() {
   const vid = $("#video").value, onlyUnsure = $("#only-unsure").checked, showHidden = $("#show-hidden").checked;

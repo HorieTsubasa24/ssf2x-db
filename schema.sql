@@ -47,11 +47,11 @@ CREATE TABLE IF NOT EXISTS matches (
   end_sec     INTEGER,
   p1_player   INTEGER NOT NULL REFERENCES players(id),
   p1_char     TEXT REFERENCES characters(id),
-  p1_ver      TEXT CHECK (p1_ver IN ('X', 'S')),  -- X=スーパーコンボゲージあり / S=なし（Sキャラ）
+  p1_ver      TEXT CHECK (p1_ver IN ('X', 'S', 'N', 'D', 'T')),  -- X=スーパーコンボゲージあり / S=なし（Sキャラ） / Hyper SF2 は N=ノーマル D=ダッシュ T=ターボ も
   p1_team     TEXT,                     -- 1P側のチーム（東/西）
   p2_player   INTEGER NOT NULL REFERENCES players(id),
   p2_char     TEXT REFERENCES characters(id),
-  p2_ver      TEXT CHECK (p2_ver IN ('X', 'S')),
+  p2_ver      TEXT CHECK (p2_ver IN ('X', 'S', 'N', 'D', 'T')),
   p2_team     TEXT,
   winner      INTEGER CHECK (winner IN (1, 2)),  -- 1=1P勝ち 2=2P勝ち NULL=不明
   team1_score INTEGER,                  -- 試合後のチームスコア
