@@ -4,7 +4,7 @@
  "match_title": "木曜東西戦|ニュートン",
  "extractor": "newton",
  "event": {
-  "series": "木曜東西戦",
+  "series": "ニュートン木曜東西戦",
   "format": "東西戦",
   "team1": "1P側",
   "team2": "2P側"

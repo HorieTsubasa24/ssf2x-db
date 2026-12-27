@@ -103,7 +103,11 @@ function initPager() {
 }
 
 // ---- 試合検索 ----
-function eventMatches(e, q) { return !q || norm(e.name).includes(q) || norm(e.series).includes(q); }
+// 空白で区切った語が、イベント名かシリーズ名にすべて含まれれば該当（「木曜 東西戦」で「木曜東西戦」も出る）
+function eventMatches(e, q) {
+  const t = [e.name, e.series].map((s) => norm(s).replace(/\s+/g, "")).join("\n");
+  return q.split(/\s+/).every((w) => t.includes(w));
+}
 
 // 入力した名前 → 選手IDの一覧。登録名と同じならその選手だけ、違えば別名（大文字小文字・全角半角の違いも）で探す
 function findPlayers(name) {
