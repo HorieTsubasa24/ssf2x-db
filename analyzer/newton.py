@@ -298,14 +298,14 @@ class Reader:
         x0, y0, x1, y1 = MID_BOX
         return self.text(self.panel(t, 1)[y0:y1, x0:x1]) or ""
 
-    def boxed(self, t, s):
-        """メンバー表で四角に囲まれた行の文字"""
+    def boxed(self, t, s, dy=0):
+        """メンバー表で四角に囲まれた行（dy を付けると、そこからずらした行）の文字"""
         im = self.panel(t, s)
         a, b = box_row(im, s)
         if a < 0:
             return None
         x0, x1 = ROSTER_X[s]
-        c = im[a + 4:b - 4, x0 + 5:x1 - 5]
+        c = im[a + dy + 4:b + dy - 4, x0 + 5:x1 - 5]
         return self.text(c)
 
 
@@ -459,6 +459,30 @@ def exhibitions(F, games):
     return out
 
 
+def fill_unknown(R, main):
+    """表示の更新忘れでだれか分からない選手を、次の試合の名前（勝って残った場合）か、メンバー表の順番で補う"""
+    for s in (1, 2):
+        ys = sorted({m["bx"][s - 1] for m in main if m["bx"][s - 1] >= 0})
+        gaps = [b - a for a, b in zip(ys, ys[1:]) if b - a > 8]
+        pitch = min(gaps) if gaps else 0
+        for k in range(len(main) - 2, -1, -1):
+            m, h = main[k], main[k + 1]
+            if m[f"p{s}"] != "Unknown" or h[f"p{s}"] == "Unknown":
+                continue
+            drop = lambda x: x.startswith(f"{s}P") and ("更新されていない" in x or "選手名" in x)
+            if m["winner"] == s:
+                if h[f"c{s}"] == m[f"c{s}"]:
+                    m[f"p{s}"] = h[f"p{s}"]
+                    m["unsure"] = [x for x in m["unsure"] if not drop(x)]
+            elif k and s in m["stale"] and pitch:
+                a, b = main[k - 1]["bx"][s - 1], h["bx"][s - 1]
+                if a >= 0 and abs(b - a - 2 * pitch) <= 4:      # 表示が1人飛んでいる
+                    nm = clean(R.boxed(h["t"][s], s, -pitch))
+                    if nm and not NOT_NAME.fullmatch(nm):
+                        m[f"p{s}"] = nm
+                        m["unsure"] = [x for x in m["unsure"] if not drop(x)] + [f"{s}Pは表示が更新されていないため、メンバー表の順番から補った"]
+
+
 def extract(F, R):
     """(本編の試合, 本編の前後の試合, 開始人数)"""
     games = []
@@ -556,4 +580,5 @@ def extract(F, R):
                     m["unsure"].append(f"{s}Pは前の試合で負けたのに選手名が変わっていない")
                 if prev["winner"] == s and not same and "Unknown" not in (m[f"p{s}"], prev[f"p{s}"]):
                     m["unsure"].append(f"{s}Pは前の試合で勝ったのに選手名が変わっている")
+    fill_unknown(R, main)
     return main, others, tuple(top)

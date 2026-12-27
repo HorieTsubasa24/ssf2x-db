@@ -1,5 +1,7 @@
 """画面解析：動画を1秒1枚の画像にし、各秒の判定材料を取り出してキャッシュに保存する。"""
+import math
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -23,9 +25,22 @@ def extract_frames(video, out_dir):
                         "-start_number", "0", str(out_dir / "%05d.jpg")], check=True)
         done.touch()
         return sorted(out_dir.glob("*.jpg"))
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-hwaccel", "auto", "-i", str(video),
-                    "-vf", "fps=1,scale=640:360", "-q:v", "4", "-start_number", "0",
-                    str(out_dir / "%05d.jpg")], check=True)
+    dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+                               capture_output=True, text=True, check=True).stdout)
+    n = 4   # 4つの区間に分けて同時に変換する（1本で通すより速く、書き出す静止画は同じ）
+    step = max(1, math.ceil(dur / n))
+
+    def part(k):
+        a = k * step   # 1秒前から読み、最初の1枚を捨てると、通しで変換したときと同じ場面になる
+        vf = "fps=1," + ("select=gte(n\\,1)," if a else "") + "scale=640:360"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-threads", "4", "-ss", str(max(0, a - 1)), "-i", str(video), "-vf", vf,
+                        "-fps_mode", "passthrough", *(["-frames:v", str(step)] if k < n - 1 else []), "-q:v", "4",
+                        "-start_number", str(a), str(out_dir / "%05d.jpg")], check=True)
+    with ThreadPoolExecutor(n) as ex:
+        list(ex.map(part, [k for k in range(n) if k * step < dur]))
+    got = [int(p.stem) for p in sorted(out_dir.glob("*.jpg"))]
+    if got != list(range(len(got))) or len(got) < dur - 5:
+        raise RuntimeError(f"静止画への変換に抜けがあります: {len(got)} 枚 / {dur:.0f} 秒")
     done.touch()
     return sorted(out_dir.glob("*.jpg"))
 
