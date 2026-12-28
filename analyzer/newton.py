@@ -135,6 +135,22 @@ def read_count(im, side):
     return int(out) if 0 < len(out) <= 2 else None
 
 
+def fit_rect(ims, rect):
+    """ゲーム画面の範囲。いつもの位置より小さく映っていて黒い縁がある回は、実際の縁に合わせる"""
+    q = np.percentile(np.stack([im.max(2) for im in ims]), 80, axis=0)
+    h, w = q.shape
+    x0, y0, x1, y1 = (int(round(v * k)) for v, k in zip(rect, (w, h, w, h)))
+    c, r = q[y0 + 40:y1 - 40].mean(0), q[:, x0 + 40:x1 - 40].mean(1)
+    mc, mr = np.median(c[x0 + 20:x1 - 20]) / 2, np.median(r[y0 + 20:y1 - 20]) / 2
+    left = next((i for i in range(x0, x0 + 30) if c[i] > mc), x0)
+    right = next((i for i in range(x1 - 1, x1 - 30, -1) if c[i] > mc), x1 - 1) + 1
+    top = next((i for i in range(y0, y0 + 30) if r[i] > mr), y0)
+    bottom = next((i for i in range(y1 - 1, y1 - 30, -1) if r[i] > mr), y1 - 3) + 3
+    if max(abs(left - x0), abs(right - x1), abs(top - y0), abs(bottom - y1)) < 4:
+        return rect
+    return [(left - 1) / w, top / h, right / w, bottom / h]
+
+
 def scan(frames, lay, cache, rescan=False):
     cache = Path(cache)
     if cache.exists() and not rescan:
@@ -142,6 +158,11 @@ def scan(frames, lay, cache, rescan=False):
         if str(z["layout"]) == lay["name"] and len(z["ko"]) == len(frames):
             return {k: z[k] for k in z.files}
     b, rect = band(frames), lay["game_rect"]
+    mid = frames[len(frames) // 4:len(frames) * 3 // 4]
+    if mid:
+        rect = fit_rect([fix_band(imread(str(f)), b) for f in mid[::max(1, len(mid) // 60)]], rect)
+        if rect is not lay["game_rect"]:
+            print(f"      ゲーム画面の位置を合わせました: {', '.join(f'{v:.3f}' for v in rect)}")
 
     def norm(f):
         im = fix_band(imread(str(f)), b)
