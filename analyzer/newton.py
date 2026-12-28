@@ -8,6 +8,9 @@
 2020年3月〜2026年9月の全77か月の画面で、ゲーム画面と選手名欄の位置が同じことを確かめてある。
 左に黒い帯がある回（2021/03/18）は、帯を除いて引き伸ばすと同じ位置になる（fix_band）。
 """
+import contextlib
+import os
+import time
 import re
 import subprocess
 import unicodedata
@@ -214,6 +217,36 @@ def find_games(F):
     return out
 
 
+@contextlib.contextmanager
+def book_lock(book):
+    """読みの記録を書き換えるあいだ、ほかの処理を待たせる"""
+    f = Path(book).with_suffix(".lock")
+    for _ in range(600):
+        try:
+            os.close(os.open(f, os.O_CREAT | os.O_EXCL))
+            break
+        except (FileExistsError, PermissionError):
+            time.sleep(0.1)
+    else:
+        raise TimeoutError(f"{f} が残っています。ほかに動いている処理がなければ消してください")
+    try:
+        yield
+    finally:
+        f.unlink()
+
+
+def book_write(book, **z):
+    """書きかけを読まれないよう、別名で書いてから置き換える"""
+    tmp = Path(book).with_suffix(".tmp.npz")
+    np.savez_compressed(tmp, **z)
+    for k in range(50):
+        try:
+            return os.replace(tmp, book)
+        except PermissionError:      # ほかの処理が読んでいる
+            time.sleep(0.1)
+    raise PermissionError(f"{book} を書き換えられません")
+
+
 class Reader:
     """720pの画面から名前と残り人数を読む。切り出した画像は cache/<id>/panel に残す"""
 
@@ -225,7 +258,8 @@ class Reader:
         # 以前の動画で読んだ文字（見た目 → 読み）。同じ見た目ならAIで読み直さない
         self.book = overlay.LAYOUT_DIR / lay["name"] / "read.npz"
         if self.book.exists():
-            z = np.load(self.book, allow_pickle=True)
+            with book_lock(self.book), np.load(self.book, allow_pickle=True) as f:
+                z = {k: f[k] for k in f.files}
             self.groups = [{"mask": m, "asp": float(a), "text": str(t) or None} for m, a, t in zip(z["mask"], z["asp"], z["text"])]
 
     def save(self):
@@ -235,13 +269,17 @@ class Reader:
             return
         d = self.book.parent / "read"      # 人が見比べて確かめるための画像（番号は read.npz の並び順）
         d.mkdir(parents=True, exist_ok=True)
-        z = np.load(self.book, allow_pickle=True) if self.book.exists() else {"mask": [], "asp": [], "text": []}
-        n = len(z["text"])
-        for k, g in enumerate(new):
-            imwrite(str(d / f"{n + k:05d}.png"), g.pop("cell"))
-        np.savez_compressed(self.book, mask=np.array([*z["mask"], *(g["mask"] for g in new)]),
-                            asp=np.array([*z["asp"], *(g["asp"] for g in new)]),
-                            text=np.array([*map(str, z["text"]), *(g["text"] or "" for g in new)]))
+        with book_lock(self.book):
+            z = {"mask": [], "asp": [], "text": []}
+            if self.book.exists():
+                with np.load(self.book, allow_pickle=True) as f:
+                    z = {k: f[k] for k in f.files}
+            n = len(z["text"])
+            for k, g in enumerate(new):
+                imwrite(str(d / f"{n + k:05d}.png"), g.pop("cell"))
+            book_write(self.book, mask=np.array([*z["mask"], *(g["mask"] for g in new)]),
+                       asp=np.array([*z["asp"], *(g["asp"] for g in new)]),
+                       text=np.array([*map(str, z["text"]), *(g["text"] or "" for g in new)]))
 
     def load(self, times):
         """必要な秒の画面をまとめて取り出す（左のメンバー表と下の欄だけを残す）"""
