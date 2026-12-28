@@ -530,6 +530,7 @@ def last_game(R, p, g):
 
 def extract(F, R):
     """(本編の試合, 本編の前後の試合, 開始人数)"""
+    global COUNTS
     games = []
     for a, b, w in find_games(F):
         p = games[-1] if games else None
@@ -546,6 +547,8 @@ def extract(F, R):
                                                      g["winner"] == 3 - s and h and same_view(F, t, h["t"][s], s)):
                     g["stale"].add(s)
     R.load([x for g in games for x in g["t"].values()])
+    if COUNTS == "auto":      # 残り人数が半分以上の試合で読めるなら、表示がある回
+        COUNTS = sum(all(read_count(R.panel(g["t"][s], s), s) for s in (1, 2)) for g in games) * 2 >= len(games)
     over = False
     for k, g in enumerate(games):
         g["n"] = tuple(read_count(R.panel(g["t"][s], s), s) for s in (1, 2)) if COUNTS else (None, None)
@@ -590,7 +593,7 @@ def extract(F, R):
     top = [max((g["n"][s] for g, v in zip(games, live) if v)) for s in (0, 1)] if COUNTS else [None, None]
     # 本編の前に名前と人数だけ先に出ていた練習試合：次の試合でも名前と人数が両側とも同じなら数えない
     early = first
-    while first + 1 < len(games) and live[first + 1] and \
+    while not RETRY and first + 1 < len(games) and live[first + 1] and \
             all(games[first][k] == games[first + 1][k] for k in ("p1", "p2", "n", "bx")):
         first += 1
     last = first
