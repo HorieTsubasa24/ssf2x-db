@@ -536,7 +536,7 @@ def exhibitions(F, games, main=()):
         up = g["up"] if g["set"] else None
         if up:
             w = up
-        elif g["winner"] and (re.search(r"エキシ|エキジ|exhibi", g["mid"], re.I) or g["set"] and None in g["n"] or mates):
+        elif g["winner"] and (re.search(r"エキ[シジビ]|exhibi", g["mid"], re.I) or g["set"] and None in g["n"] or mates):
             w = g["winner"]
         else:
             continue
@@ -637,7 +637,7 @@ def extract(F, R):
             g.update(up=None, set=False)
     # 本編 = 残り人数が両側1以上で、両側の選手が分かり、待機中の表示でない試合の並び
     live = [bool((not COUNTS or (g["n"][0] and g["n"][1])) and g["p1"] and g["p2"] and not g["set"] and
-                 not re.search(r"もなく東西戦|開始します|エキシ|エキジ|exhibi", g["mid"], re.I)) for g in games]
+                 not re.search(r"もなく東西戦|開始します|エキ[シジビ]|exhibi", g["mid"], re.I)) for g in games]
     # 「野試合」と出ているうちは本編ではない。ただし、負けた側の人数が減っていれば、表示の消し忘れ
     for k, g in enumerate(games):
         if "野試合" in g["mid"]:
@@ -657,7 +657,7 @@ def extract(F, R):
         first += 1
     last = first
     for i in range(first, len(games)):
-        if re.search(r"エキシ|エキジ|exhibi|終了", games[i]["mid"], re.I):
+        if re.search(r"エキ[シジビ]|exhibi|終了", games[i]["mid"], re.I):
             break
         if 0 in games[i]["n"]:
             last = i if i > first and last_game(R, games[i - 1], games[i]) else last
