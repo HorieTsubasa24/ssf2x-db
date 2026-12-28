@@ -30,7 +30,7 @@ DIGIT_BOX = {1: (590, 672, 700, 718), 2: (970, 672, 1075, 718)}
 ROSTER_X = {1: (4, 174), 2: (180, 348)}
 ROSTER_Y = (208, 668)
 PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*(\d+\s*[-－]\s*\d+)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|[01]?0{5,}|野試合.*|.*勝利|.*配信中)$", re.I)
-PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*(WC|wild\s*card|ワイルドカード)(?=[^\s:：;])", re.I)
+PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*(WC|wild\s*card|ワイルドカード)(?=[^\s:：;])|^\s*(TL\s*|L[\s　:：]+)(?=[^\x00-\x7f])", re.I)
 LIFE = re.compile(r"[\s　]*([●○◯◎⚫⚪•・*＊※✱]+|[①②③④⑤⑥⑦⑧⑨]+|[xX×][23])[\s　]*$")
 NOT_NAME = re.compile(r"wild\s*card|ワイルドカード|WC|[0-4]?\d", re.I)
 SAME = 0.93   # 文字の画像の一致度がこれ以上なら、同じ文字とみなす
