@@ -1,13 +1,13 @@
 {
  "name": "newton_danjon",
- "description": "ゲームニュートン 木曜東西戦の企画「フリースタイル男ジョン」（モンスター側に挑戦者が順に挑む。下部に選手名欄、残り人数なし）",
+ "description": "ゲームニュートン 木曜東西戦の企画「フリースタイル男ジョン」（モンスター側に挑戦者が順に挑む。下部に選手名欄、残り人数は出る回と出ない回がある）",
  "match_title": "木曜東西戦|ニュートン",
  "extractor": "newton",
  "event": {
   "series": "ニュートン木曜東西戦",
   "format": "フリースタイル男ジョン",
-  "team1": "挑戦者側",
-  "team2": "モンスター側"
+  "team1": "1P側",
+  "team2": "2P側"
  },
  "game_rect": [
   0.2766,
@@ -53,7 +53,7 @@
    668
   ],
   "row_fill": false,
-  "counts": false,
+  "counts": "auto",
   "mid": true,
   "retry": true
  }
