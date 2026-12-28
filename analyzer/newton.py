@@ -64,7 +64,7 @@ def clean(name):
     old = None
     while old != name:
         old = name
-        name = PREFIX.sub("", LIFE.sub("", name)).strip()
+        name = re.sub(r"^[●◎⚫⚪]+\s*(?=\S)", "", PREFIX.sub("", LIFE.sub("", name)).strip())      # 残りライフが名前の頭に付く回もある
     return re.sub(r"\s*[:：;]$", "", name) or None
 
 
