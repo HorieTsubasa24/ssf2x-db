@@ -26,7 +26,7 @@ MID_BOX = (700, 674, 985, 716)
 DIGIT_BOX = {1: (590, 672, 700, 718), 2: (970, 672, 1075, 718)}
 ROSTER_X = {1: (4, 174), 2: (180, 348)}
 ROSTER_Y = (208, 668)
-PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*(\d+\s*[-－]\s*\d+)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|野試合.*|.*勝利|.*配信中)$", re.I)
+PLACEHOLDER = re.compile(r"^([12]\s*P?\s*(TE?AM)?\s*(\d+\s*[-－]\s*\d+)?\s*([側チ]ーム|側|チーム)?\s*(勝利)?|[ab]|[-－ー―—・.\s]*|[01]?0{5,}|野試合.*|.*勝利|.*配信中)$", re.I)
 PREFIX = re.compile(r"^\s*(wild\s*card|ワイルドカード|WC|R|TL|[12]P\s*L)\s*[:：;・\s]\s*(?=\S)|^\s*(WC|wild\s*card|ワイルドカード)(?=[^\s:：;])", re.I)
 LIFE = re.compile(r"[\s　]*([●○◯◎⚫⚪•・*＊※✱]+|[①②③④⑤⑥⑦⑧⑨]+|[xX×][23])[\s　]*$")
 NOT_NAME = re.compile(r"wild\s*card|ワイルドカード|WC|[0-4]?\d", re.I)
@@ -34,18 +34,21 @@ SAME = 0.93   # 文字の画像の一致度がこれ以上なら、同じ文字�
 LATE = 20     # 決着の前この秒数以内に変わった表示は、次の試合の選手とみなす
 ROW_FILL = False   # True なら、四角ではなく黄色で塗られた行を今の選手とみなす
 COUNTS = True      # 残り人数の表示があるか
+MID = True         # 案内欄（実況・野試合など）があるか
+RETRY = False      # True なら、同じ選手が続けて2回挑める（負けたあとも同じ名前なのが正しい）
 KEYS = ("ko", "sel", "s11", "s12", "s21", "s22")
 _dig = None
 
 
 def configure(lay):
     """画面の作りが違う大会（忘年会など）は、レイアウト設定の "geometry" で位置（1280x720）と読み方を差し替える"""
-    global NAME_BOX, ROSTER_X, ROSTER_Y, ROW_FILL, COUNTS
+    global NAME_BOX, ROSTER_X, ROSTER_Y, ROW_FILL, COUNTS, MID, RETRY
     g = lay.get("geometry")
     if g:
         NAME_BOX = {1: g["name1"], 2: g["name2"]}
         ROSTER_X, ROSTER_Y = {1: g["roster1"], 2: g["roster2"]}, g["roster_y"]
         ROW_FILL, COUNTS = g["row_fill"], g["counts"]
+        MID, RETRY = g.get("mid", COUNTS), g.get("retry", False)
 
 
 def clean(name):
@@ -547,7 +550,7 @@ def extract(F, R):
     for k, g in enumerate(games):
         g["n"] = tuple(read_count(R.panel(g["t"][s], s), s) for s in (1, 2)) if COUNTS else (None, None)
         g["bx"] = tuple(int(F["box"][g["t"][s], s - 1, 0]) for s in (1, 2))
-        g["mid"] = R.mid(g["t"][1]) if COUNTS else ""
+        g["mid"] = R.mid(g["t"][1]) if MID else ""
         # 決着後の野試合は名前が出ないので読まない（エキシビションは名前が出る）
         skip = over and re.search("野試合|終了|casual", g["mid"], re.I)
         for s in (1, 2):
@@ -609,6 +612,8 @@ def extract(F, R):
         return [top[s] - lost[s] - games[last]["n"][s] for s in (0, 1)]
     if COUNTS and None not in games[last]["n"] and early < first and any(gap(first)):
         first = next((f for f in range(first - 1, early - 1, -1) if not any(gap(f))), first)
+    while not COUNTS and last > first and not (games[last]["p1"] and games[last]["p2"]):
+        last -= 1      # 決着後の、名前の出ていない野試合
     main, rest = games[first:last + 1], games[last + 1:]
     others = games[:first] + rest
     for k, m in enumerate(main):
@@ -634,7 +639,10 @@ def extract(F, R):
             elif prev and prev["winner"]:
                 same = m[f"p{s}"] == prev[f"p{s}"]
                 moved = m["bx"][s - 1] >= 0 and prev["bx"][s - 1] >= 0 and abs(m["bx"][s - 1] - prev["bx"][s - 1]) > 3
-                if s in m["stale"]:
+                if RETRY and same and m[f"c{s}"] == prev[f"c{s}"] and prev["winner"] != s and \
+                        not (k > 1 and main[k - 2]["winner"] == 3 - s and main[k - 2][f"p{s}"] == m[f"p{s}"]):
+                    pass      # 2回目の挑戦
+                elif s in m["stale"]:
                     # キャラも同じなら、同じ選手の2つ目のライフかもしれないので名前を残す
                     if m[f"c{s}"] != prev[f"c{s}"] or not same:
                         m[f"p{s}"] = "Unknown"
